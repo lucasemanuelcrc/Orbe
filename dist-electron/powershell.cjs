@@ -6,6 +6,9 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.isWindows = isWindows;
 exports.resolvePowershellScript = resolvePowershellScript;
 exports.resolveResourceAsset = resolveResourceAsset;
+exports.canWriteStdin = canWriteStdin;
+exports.safeWriteStdin = safeWriteStdin;
+exports.safeEndStdin = safeEndStdin;
 exports.trackChildProcess = trackChildProcess;
 exports.runPowershellOnce = runPowershellOnce;
 exports.spawnPowershellLongRunning = spawnPowershellLongRunning;
@@ -33,8 +36,50 @@ function resolveResourceAsset(fileName) {
     }
     return path_1.default.join(electron_1.app.getAppPath(), 'resources', fileName);
 }
+function canWriteStdin(child) {
+    if (!child || child.killed || child.exitCode !== null)
+        return false;
+    const stdin = child.stdin;
+    return Boolean(stdin && stdin.writable && !stdin.writableEnded && !stdin.destroyed);
+}
+function safeWriteStdin(child, data) {
+    if (!canWriteStdin(child))
+        return false;
+    try {
+        child.stdin.write(data, () => {
+            // ignora erro assíncrono em pipe já encerrado
+        });
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+function safeEndStdin(child, quitPayload) {
+    const stdin = child?.stdin;
+    if (!stdin || stdin.destroyed || stdin.writableEnded)
+        return;
+    try {
+        if (quitPayload && canWriteStdin(child)) {
+            stdin.write(quitPayload, () => {
+                // ignora erro assíncrono em pipe já encerrado
+            });
+        }
+        if (!stdin.writableEnded && !stdin.destroyed) {
+            stdin.end();
+        }
+    }
+    catch {
+        // ignora erro ao fechar stdin
+    }
+}
 function trackChildProcess(child) {
     activeChildren.add(child);
+    if (child.stdin) {
+        child.stdin.on('error', () => {
+            // evita erro não capturado (EPIPE / ERR_STREAM_WRITE_AFTER_END) no encerramento
+        });
+    }
     const cleanup = () => {
         activeChildren.delete(child);
     };
@@ -111,15 +156,7 @@ function spawnPowershellLongRunning(scriptName, args = [], extraFlags = []) {
 }
 function terminateAllChildProcesses() {
     for (const child of Array.from(activeChildren)) {
-        try {
-            if (child.stdin && !child.stdin.destroyed) {
-                child.stdin.write('{"action":"quit"}\n');
-                child.stdin.end();
-            }
-        }
-        catch {
-            // ignora erro ao escrever no stdin encerrado
-        }
+        safeEndStdin(child, '{"action":"quit"}\n');
         try {
             if (child.pid && !child.killed) {
                 child.kill('SIGTERM');

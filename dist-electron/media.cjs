@@ -112,15 +112,7 @@ function getCurrentMediaState() {
     return { ...currentMedia };
 }
 function sendMediaAction(action) {
-    if (!mediaProcess || mediaProcess.killed || !mediaProcess.stdin || mediaProcess.stdin.destroyed) {
-        return;
-    }
-    try {
-        mediaProcess.stdin.write(`${JSON.stringify({ action })}\n`);
-    }
-    catch {
-        // falha silenciosa se stdin já fechou
-    }
+    (0, powershell_cjs_1.safeWriteStdin)(mediaProcess, `${JSON.stringify({ action })}\n`);
 }
 function stopMediaService() {
     stopped = true;
@@ -129,15 +121,7 @@ function stopMediaService() {
         restartTimer = null;
     }
     if (mediaProcess) {
-        try {
-            if (mediaProcess.stdin && !mediaProcess.stdin.destroyed) {
-                mediaProcess.stdin.write('{"action":"quit"}\n');
-                mediaProcess.stdin.end();
-            }
-        }
-        catch {
-            // ignora
-        }
+        (0, powershell_cjs_1.safeEndStdin)(mediaProcess, '{"action":"quit"}\n');
         try {
             mediaProcess.kill();
         }

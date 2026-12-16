@@ -1,5 +1,10 @@
 import { ChildProcess } from 'child_process';
-import { isWindows, spawnPowershellLongRunning } from './powershell.cjs';
+import {
+  isWindows,
+  safeEndStdin,
+  safeWriteStdin,
+  spawnPowershellLongRunning,
+} from './powershell.cjs';
 import { MediaState } from './types.cjs';
 
 const DEFAULT_MEDIA: MediaState = {
@@ -118,14 +123,7 @@ export function getCurrentMediaState(): MediaState {
 }
 
 export function sendMediaAction(action: 'playpause' | 'next' | 'previous'): void {
-  if (!mediaProcess || mediaProcess.killed || !mediaProcess.stdin || mediaProcess.stdin.destroyed) {
-    return;
-  }
-  try {
-    mediaProcess.stdin.write(`${JSON.stringify({ action })}\n`);
-  } catch {
-    // falha silenciosa se stdin já fechou
-  }
+  safeWriteStdin(mediaProcess, `${JSON.stringify({ action })}\n`);
 }
 
 export function stopMediaService(): void {
@@ -135,14 +133,7 @@ export function stopMediaService(): void {
     restartTimer = null;
   }
   if (mediaProcess) {
-    try {
-      if (mediaProcess.stdin && !mediaProcess.stdin.destroyed) {
-        mediaProcess.stdin.write('{"action":"quit"}\n');
-        mediaProcess.stdin.end();
-      }
-    } catch {
-      // ignora
-    }
+    safeEndStdin(mediaProcess, '{"action":"quit"}\n');
     try {
       mediaProcess.kill();
     } catch {

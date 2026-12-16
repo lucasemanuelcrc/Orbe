@@ -89,7 +89,7 @@ function sendWorkerCommand(action, value, timeoutMs = 7000) {
         return Promise.resolve({ ...lastKnownState });
     }
     const child = ensureWorker();
-    if (!child || !child.stdin || child.stdin.destroyed) {
+    if (!(0, powershell_cjs_1.canWriteStdin)(child)) {
         return Promise.resolve({
             supported: false,
             loading: false,
@@ -110,11 +110,8 @@ function sendWorkerCommand(action, value, timeoutMs = 7000) {
             clearTimeout(timer);
             resolve(state);
         });
-        try {
-            const payload = action === 'set' ? { id, action, value } : { id, action };
-            child.stdin.write(`${JSON.stringify(payload)}\n`);
-        }
-        catch {
+        const payload = action === 'set' ? { id, action, value } : { id, action };
+        if (!(0, powershell_cjs_1.safeWriteStdin)(child, `${JSON.stringify(payload)}\n`)) {
             clearTimeout(timer);
             pendingRequests.delete(id);
             resolve({ ...lastKnownState, loading: false });
@@ -162,15 +159,7 @@ function stopBrightnessService() {
     stopped = true;
     queuedSetValue = null;
     if (workerProcess) {
-        try {
-            if (workerProcess.stdin && !workerProcess.stdin.destroyed) {
-                workerProcess.stdin.write('{"action":"quit"}\n');
-                workerProcess.stdin.end();
-            }
-        }
-        catch {
-            // ignora
-        }
+        (0, powershell_cjs_1.safeEndStdin)(workerProcess, '{"action":"quit"}\n');
         try {
             workerProcess.kill();
         }

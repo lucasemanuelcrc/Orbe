@@ -1,5 +1,11 @@
 import { ChildProcess } from 'child_process';
-import { isWindows, spawnPowershellLongRunning } from './powershell.cjs';
+import {
+  canWriteStdin,
+  isWindows,
+  safeEndStdin,
+  safeWriteStdin,
+  spawnPowershellLongRunning,
+} from './powershell.cjs';
 import { BrightnessState } from './types.cjs';
 
 interface WorkerResponse extends Partial<BrightnessState> {
@@ -102,7 +108,7 @@ function sendWorkerCommand(
   }
 
   const child = ensureWorker();
-  if (!child || !child.stdin || child.stdin.destroyed) {
+  if (!canWriteStdin(child)) {
     return Promise.resolve({
       supported: false,
       loading: false,
@@ -126,10 +132,8 @@ function sendWorkerCommand(
       resolve(state);
     });
 
-    try {
-      const payload = action === 'set' ? { id, action, value } : { id, action };
-      child.stdin!.write(`${JSON.stringify(payload)}\n`);
-    } catch {
+    const payload = action === 'set' ? { id, action, value } : { id, action };
+    if (!safeWriteStdin(child, `${JSON.stringify(payload)}\n`)) {
       clearTimeout(timer);
       pendingRequests.delete(id);
       resolve({ ...lastKnownState, loading: false });
@@ -184,14 +188,7 @@ export function stopBrightnessService(): void {
   stopped = true;
   queuedSetValue = null;
   if (workerProcess) {
-    try {
-      if (workerProcess.stdin && !workerProcess.stdin.destroyed) {
-        workerProcess.stdin.write('{"action":"quit"}\n');
-        workerProcess.stdin.end();
-      }
-    } catch {
-      // ignora
-    }
+    safeEndStdin(workerProcess, '{"action":"quit"}\n');
     try {
       workerProcess.kill();
     } catch {

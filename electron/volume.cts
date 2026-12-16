@@ -1,5 +1,11 @@
 import { ChildProcess } from 'child_process';
-import { isWindows, spawnPowershellLongRunning } from './powershell.cjs';
+import {
+  canWriteStdin,
+  isWindows,
+  safeEndStdin,
+  safeWriteStdin,
+  spawnPowershellLongRunning,
+} from './powershell.cjs';
 import { VolumeState } from './types.cjs';
 
 interface WorkerResponse extends Partial<VolumeState> {
@@ -100,7 +106,7 @@ function sendWorkerCommand(
   }
 
   const child = ensureWorker();
-  if (!child || !child.stdin || child.stdin.destroyed) {
+  if (!canWriteStdin(child)) {
     return Promise.resolve({
       supported: false,
       loading: false,
@@ -124,15 +130,13 @@ function sendWorkerCommand(
       resolve(state);
     });
 
-    try {
-      const payload = {
-        id,
-        action,
-        ...(typeof opts?.value === 'number' ? { value: opts.value } : {}),
-        ...(typeof opts?.muted === 'boolean' ? { muted: opts.muted } : {}),
-      };
-      child.stdin!.write(`${JSON.stringify(payload)}\n`);
-    } catch {
+    const payload = {
+      id,
+      action,
+      ...(typeof opts?.value === 'number' ? { value: opts.value } : {}),
+      ...(typeof opts?.muted === 'boolean' ? { muted: opts.muted } : {}),
+    };
+    if (!safeWriteStdin(child, `${JSON.stringify(payload)}\n`)) {
       clearTimeout(timer);
       pendingRequests.delete(id);
       resolve({ ...lastKnownState, loading: false });
@@ -194,14 +198,7 @@ export function stopVolumeService(): void {
   stopped = true;
   queuedSetValue = null;
   if (workerProcess) {
-    try {
-      if (workerProcess.stdin && !workerProcess.stdin.destroyed) {
-        workerProcess.stdin.write('{"action":"quit"}\n');
-        workerProcess.stdin.end();
-      }
-    } catch {
-      // ignora
-    }
+    safeEndStdin(workerProcess, '{"action":"quit"}\n');
     try {
       workerProcess.kill();
     } catch {
