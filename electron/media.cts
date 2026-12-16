@@ -29,11 +29,17 @@ function launchListener(): void {
   if (stopped || !isWindows()) return;
   if (mediaProcess && !mediaProcess.killed) return;
 
-  const child = spawnPowershellLongRunning('smtc-listener.ps1');
+  const child = spawnPowershellLongRunning('smtc-listener.ps1', [], ['-MTA']);
   if (!child) return;
 
   mediaProcess = child;
   let buffer = '';
+  let stderrBuffer = '';
+
+  child.stderr?.setEncoding('utf8');
+  child.stderr?.on('data', (chunk: string) => {
+    stderrBuffer = (stderrBuffer + chunk).slice(-500);
+  });
 
   child.stdout?.setEncoding('utf8');
   child.stdout?.on('data', (chunk: string) => {
@@ -72,9 +78,17 @@ function launchListener(): void {
     }
   });
 
-  child.on('exit', () => {
+  child.on('exit', (code) => {
     if (mediaProcess === child) {
       mediaProcess = null;
+    }
+    if (!stopped && code && code !== 0 && !currentMedia.error && stderrBuffer.trim()) {
+      currentMedia = {
+        ...currentMedia,
+        available: false,
+        error: `Falha no serviço de mídia: ${stderrBuffer.trim().split(/\r?\n/)[0]}`,
+      };
+      notifyUpdate();
     }
     if (!stopped && isWindows()) {
       if (restartTimer) clearTimeout(restartTimer);

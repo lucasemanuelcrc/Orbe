@@ -88,8 +88,12 @@ export default function App() {
     method: 'none',
     value: 75,
   });
-  const [draggingBrightness, setDraggingBrightness] = useState<number | null>(null);
-  const lastCommittedBrightnessRef = useRef<number | null>(null);
+  const isDraggingBrightnessRef = useRef(false);
+  const brightnessSeqRef = useRef(0);
+  const latestBrightnessValueRef = useRef(75);
+  const lastSentBrightnessRef = useRef<number | null>(null);
+  const lastBrightnessSendAtRef = useRef(0);
+  const brightnessThrottleRef = useRef<number | null>(null);
   const [customFocusMin, setCustomFocusMin] = useState<number>(25);
 
   // Estado do formulário de lembretes
@@ -107,9 +111,13 @@ export default function App() {
   }, [appState?.settings.focusDefaultMinutes]);
 
   const refreshBrightness = useCallback(() => {
+    const seq = ++brightnessSeqRef.current;
     bridge.getBrightness().then((b) => {
-      setBrightness(b);
-      lastCommittedBrightnessRef.current = b.value;
+      if (seq === brightnessSeqRef.current && !isDraggingBrightnessRef.current) {
+        setBrightness(b);
+        latestBrightnessValueRef.current = b.value;
+        lastSentBrightnessRef.current = b.value;
+      }
     });
   }, [bridge]);
 
@@ -119,6 +127,71 @@ export default function App() {
       refreshBrightness();
     }
   }, [expanded, activeTab, refreshBrightness]);
+
+  useEffect(() => {
+    return () => {
+      if (brightnessThrottleRef.current !== null) {
+        window.clearTimeout(brightnessThrottleRef.current);
+      }
+    };
+  }, []);
+
+  const commitBrightness = useCallback(
+    (val: number, seq: number) => {
+      lastBrightnessSendAtRef.current = Date.now();
+      lastSentBrightnessRef.current = val;
+      bridge.setBrightness(val).then((b) => {
+        if (!b.supported) {
+          setBrightness(b);
+          return;
+        }
+        if (seq === brightnessSeqRef.current && !isDraggingBrightnessRef.current) {
+          setBrightness(b);
+          latestBrightnessValueRef.current = b.value;
+          lastSentBrightnessRef.current = b.value;
+        }
+      });
+    },
+    [bridge]
+  );
+
+  const handleBrightnessChange = useCallback(
+    (nextVal: number) => {
+      const seq = ++brightnessSeqRef.current;
+      latestBrightnessValueRef.current = nextVal;
+      setBrightness((prev) => ({ ...prev, value: nextVal }));
+
+      const elapsed = Date.now() - lastBrightnessSendAtRef.current;
+      if (elapsed >= 70) {
+        if (brightnessThrottleRef.current !== null) {
+          window.clearTimeout(brightnessThrottleRef.current);
+          brightnessThrottleRef.current = null;
+        }
+        commitBrightness(nextVal, seq);
+      } else {
+        if (brightnessThrottleRef.current !== null) {
+          window.clearTimeout(brightnessThrottleRef.current);
+        }
+        brightnessThrottleRef.current = window.setTimeout(() => {
+          brightnessThrottleRef.current = null;
+          commitBrightness(latestBrightnessValueRef.current, brightnessSeqRef.current);
+        }, 70 - elapsed);
+      }
+    },
+    [commitBrightness]
+  );
+
+  const handleBrightnessRelease = useCallback(() => {
+    isDraggingBrightnessRef.current = false;
+    if (brightnessThrottleRef.current !== null) {
+      window.clearTimeout(brightnessThrottleRef.current);
+      brightnessThrottleRef.current = null;
+    }
+    const target = latestBrightnessValueRef.current;
+    if (target !== lastSentBrightnessRef.current) {
+      commitBrightness(target, ++brightnessSeqRef.current);
+    }
+  }, [commitBrightness]);
 
   // Carregamento inicial e listeners IPC
   useEffect(() => {
@@ -482,7 +555,7 @@ export default function App() {
                     <div className="text-xs text-white/55 truncate">
                       {media.title
                         ? media.artist || media.sourceApp || 'Reprodução do Windows'
-                        : 'Abra Spotify, navegador ou outro player'}
+                        : media.error || 'Abra Spotify, navegador ou outro player'}
                     </div>
                   </div>
 
@@ -530,31 +603,25 @@ export default function App() {
                         <span>Brilho</span>
                       </div>
                       <span className="text-xs tabular-nums text-white/65">
-                        {draggingBrightness ?? brightness.value}%
+                        {brightness.value}%
                       </span>
                     </div>
                     <input
                       type="range"
                       min={0}
                       max={100}
-                      value={draggingBrightness ?? brightness.value}
-                      onChange={(e) => setDraggingBrightness(Number(e.target.value))}
-                      onPointerUp={() => {
-                        const target = draggingBrightness ?? brightness.value;
-                        setDraggingBrightness(null);
-                        if (target !== lastCommittedBrightnessRef.current) {
-                          lastCommittedBrightnessRef.current = target;
-                          bridge.setBrightness(target).then(setBrightness);
-                        }
+                      value={brightness.value}
+                      onPointerDown={() => {
+                        isDraggingBrightnessRef.current = true;
                       }}
-                      onKeyUp={() => {
-                        const target = draggingBrightness ?? brightness.value;
-                        setDraggingBrightness(null);
-                        if (target !== lastCommittedBrightnessRef.current) {
-                          lastCommittedBrightnessRef.current = target;
-                          bridge.setBrightness(target).then(setBrightness);
-                        }
+                      onTouchStart={() => {
+                        isDraggingBrightnessRef.current = true;
                       }}
+                      onChange={(e) => handleBrightnessChange(Number(e.target.value))}
+                      onPointerUp={handleBrightnessRelease}
+                      onPointerCancel={handleBrightnessRelease}
+                      onTouchEnd={handleBrightnessRelease}
+                      onKeyUp={handleBrightnessRelease}
                       aria-label="Brilho da tela"
                       className="w-full mt-2 ilhinha-slider"
                     />

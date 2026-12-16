@@ -21,7 +21,12 @@ import {
   startMediaService,
   stopMediaService,
 } from './media.cjs';
-import { getBrightness, setBrightness } from './brightness.cjs';
+import {
+  getBrightness,
+  setBrightness,
+  startBrightnessService,
+  stopBrightnessService,
+} from './brightness.cjs';
 import { loadPersistedData, savePersistedData } from './storage.cjs';
 import {
   AppSettings,
@@ -750,6 +755,7 @@ if (!gotSingleLock) {
         mainWindow.webContents.send('media:updated', mediaState);
       }
     });
+    startBrightnessService();
     startScheduler();
     startFullscreenMonitor();
     startCursorHoverFallback();
@@ -765,6 +771,7 @@ if (!gotSingleLock) {
     if (cursorWatchTimer) clearInterval(cursorWatchTimer);
     if (schedulerTimer) clearInterval(schedulerTimer);
     stopMediaService();
+    stopBrightnessService();
     terminateAllChildProcesses();
   });
 

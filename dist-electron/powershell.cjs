@@ -84,7 +84,7 @@ function runPowershellOnce(scriptName, args = [], timeoutMs = 5000) {
         trackChildProcess(child);
     });
 }
-function spawnPowershellLongRunning(scriptName, args = []) {
+function spawnPowershellLongRunning(scriptName, args = [], extraFlags = []) {
     if (!isWindows()) {
         return null;
     }
@@ -93,6 +93,7 @@ function spawnPowershellLongRunning(scriptName, args = []) {
         return null;
     }
     const psArgs = [
+        ...extraFlags,
         '-NoProfile',
         '-NonInteractive',
         '-ExecutionPolicy',

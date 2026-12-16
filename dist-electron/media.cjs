@@ -30,11 +30,16 @@ function launchListener() {
         return;
     if (mediaProcess && !mediaProcess.killed)
         return;
-    const child = (0, powershell_cjs_1.spawnPowershellLongRunning)('smtc-listener.ps1');
+    const child = (0, powershell_cjs_1.spawnPowershellLongRunning)('smtc-listener.ps1', [], ['-MTA']);
     if (!child)
         return;
     mediaProcess = child;
     let buffer = '';
+    let stderrBuffer = '';
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk) => {
+        stderrBuffer = (stderrBuffer + chunk).slice(-500);
+    });
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', (chunk) => {
         buffer += chunk;
@@ -70,9 +75,17 @@ function launchListener() {
             }
         }
     });
-    child.on('exit', () => {
+    child.on('exit', (code) => {
         if (mediaProcess === child) {
             mediaProcess = null;
+        }
+        if (!stopped && code && code !== 0 && !currentMedia.error && stderrBuffer.trim()) {
+            currentMedia = {
+                ...currentMedia,
+                available: false,
+                error: `Falha no serviço de mídia: ${stderrBuffer.trim().split(/\r?\n/)[0]}`,
+            };
+            notifyUpdate();
         }
         if (!stopped && (0, powershell_cjs_1.isWindows)()) {
             if (restartTimer)

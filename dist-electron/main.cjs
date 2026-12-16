@@ -657,6 +657,7 @@ else {
                 mainWindow.webContents.send('media:updated', mediaState);
             }
         });
+        (0, brightness_cjs_1.startBrightnessService)();
         startScheduler();
         startFullscreenMonitor();
         startCursorHoverFallback();
@@ -673,6 +674,7 @@ else {
         if (schedulerTimer)
             clearInterval(schedulerTimer);
         (0, media_cjs_1.stopMediaService)();
+        (0, brightness_cjs_1.stopBrightnessService)();
         (0, powershell_cjs_1.terminateAllChildProcesses)();
     });
     electron_1.app.on('window-all-closed', () => {

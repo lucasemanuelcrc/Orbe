@@ -93,7 +93,8 @@ export function runPowershellOnce(
 
 export function spawnPowershellLongRunning(
   scriptName: string,
-  args: string[] = []
+  args: string[] = [],
+  extraFlags: string[] = []
 ): ChildProcess | null {
   if (!isWindows()) {
     return null;
@@ -105,6 +106,7 @@ export function spawnPowershellLongRunning(
   }
 
   const psArgs = [
+    ...extraFlags,
     '-NoProfile',
     '-NonInteractive',
     '-ExecutionPolicy',
