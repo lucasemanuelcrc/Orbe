@@ -1,0 +1,125 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Perfil autenticado do usuário da Orbe via Google Sign-In.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID do Firebase Authentication."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Nome de exibição da conta Google."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254,
+          "description": "E-mail verificado da conta Google."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "URL da foto de perfil."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de criação definido pelo servidor."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp da última atualização definido pelo servidor."
+        }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Preferências de interface, comportamento, áudio, atalho e posição da Orbe vinculadas à conta do usuário.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID do proprietário das preferências."
+        },
+        "autoExpandOnHover": { "type": "boolean" },
+        "autoMinimizeIdle": { "type": "boolean" },
+        "hideInFullscreen": { "type": "boolean" },
+        "focusDefaultMinutes": { "type": "number" },
+        "focusBreakMinutes": { "type": "number" },
+        "focusAutoCycle": { "type": "boolean" },
+        "soundEnabled": { "type": "boolean" },
+        "focusAlertTone": {
+          "type": "string",
+          "enum": ["chime", "bell", "soft"]
+        },
+        "reminderAlertTone": {
+          "type": "string",
+          "enum": ["chime", "bell", "soft"]
+        },
+        "ambientSound": {
+          "type": "string",
+          "enum": ["none", "rain", "brown", "binaural"]
+        },
+        "ambientVolume": { "type": "number" },
+        "globalShortcut": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "launchAtStartup": { "type": "boolean" },
+        "showPcMonitor": { "type": "boolean" },
+        "straightAxisLock": { "type": "boolean" },
+        "features": { "type": "object" },
+        "position": { "type": "object" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "autoExpandOnHover",
+        "autoMinimizeIdle",
+        "hideInFullscreen",
+        "focusDefaultMinutes",
+        "focusBreakMinutes",
+        "focusAutoCycle",
+        "soundEnabled",
+        "focusAlertTone",
+        "reminderAlertTone",
+        "ambientSound",
+        "ambientVolume",
+        "globalShortcut",
+        "launchAtStartup",
+        "showPcMonitor",
+        "straightAxisLock",
+        "features",
+        "position",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Documento privado de perfil do usuário autenticado."
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Preferências do aplicativo armazenadas no documento 'app' sob o usuário."
+    }
+  }
+}

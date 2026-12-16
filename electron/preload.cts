@@ -32,11 +32,16 @@ const api = {
   },
   updateSettings: (partial: Record<string, unknown>) =>
     ipcRenderer.invoke('settings:update', partial),
+  applyRemoteSettings: (settings: Record<string, unknown>) =>
+    ipcRenderer.invoke('settings:apply-remote', settings),
   resetSettings: () => ipcRenderer.invoke('settings:reset'),
   openSettings: (category?: string) => ipcRenderer.invoke('settings:open', category),
   startMoveMode: () => ipcRenderer.invoke('island:start-move'),
   settingsWindowAction: (action: 'minimize' | 'maximize' | 'close') => {
     ipcRenderer.send('settings-window:action', action);
+  },
+  loginWindowAction: (action: 'minimize' | 'close') => {
+    ipcRenderer.send('login-window:action', action);
   },
   setPositionPreset: (preset: string) => ipcRenderer.invoke('position:set-preset', preset),
   previewManualPosition: (x: number, y: number, anchorX?: string) => {
@@ -44,6 +49,14 @@ const api = {
   },
   commitManualPosition: (x: number, y: number, anchorX?: string) =>
     ipcRenderer.invoke('position:commit-manual', x, y, anchorX),
+
+  // Auth & Cloud Sync
+  startGoogleLoopbackSignIn: () => ipcRenderer.invoke('auth:google-loopback-signin'),
+  cancelGoogleLoopbackSignIn: () => ipcRenderer.invoke('auth:google-loopback-cancel'),
+  notifyAuthState: (account: Record<string, unknown>, options?: { interactiveLogin?: boolean }) =>
+    ipcRenderer.invoke('auth:notify-session', account, options),
+  authSignOut: () => ipcRenderer.invoke('auth:sign-out'),
+  requestCloudSyncNow: () => ipcRenderer.invoke('auth:request-sync-now'),
 
   // Media
   getMedia: () => ipcRenderer.invoke('media:get'),

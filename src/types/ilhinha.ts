@@ -164,6 +164,25 @@ export interface SystemStats {
   cpuCores: number;
 }
 
+export interface AuthAccountState {
+  authenticated: boolean;
+  uid: string | null;
+  displayName: string | null;
+  email: string | null;
+  photoURL: string | null;
+  lastSyncedAtMs: number | null;
+  syncStatus: 'idle' | 'syncing' | 'synced' | 'offline' | 'error';
+  syncError: string | null;
+}
+
+export interface LoopbackSignInResult {
+  ok: boolean;
+  idToken?: string;
+  accessToken?: string;
+  cancelled?: boolean;
+  error?: string;
+}
+
 export interface AppStateSnapshot {
   settings: AppSettings;
   focus: FocusState;
@@ -174,10 +193,11 @@ export interface AppStateSnapshot {
   focusJustFinished: boolean;
   shortcutError: string | null;
   layout: IslandLayoutInfo;
+  account: AuthAccountState;
 }
 
 export interface IslandCommand {
-  type: 'expand' | 'collapse' | 'open-tab' | 'play-sound' | 'start-move-mode';
+  type: 'expand' | 'collapse' | 'open-tab' | 'play-sound' | 'start-move-mode' | 'sync-now';
   tab?: PanelTab;
   soundKind?: 'focus' | 'reminder';
   soundTone?: AlertTone;
@@ -200,13 +220,22 @@ export interface IlhinhaAPI {
   setPillWidth: (width: number) => void;
   setDraggingWindow: (dragging: boolean) => void;
   updateSettings: (partial: PartialAppSettings) => Promise<AppStateSnapshot>;
+  applyRemoteSettings: (settings: AppSettings) => Promise<AppStateSnapshot>;
   resetSettings: () => Promise<AppStateSnapshot>;
   openSettings: (category?: SettingsCategory) => Promise<void>;
   startMoveMode: () => Promise<void>;
   settingsWindowAction: (action: 'minimize' | 'maximize' | 'close') => void;
+  loginWindowAction: (action: 'minimize' | 'close') => void;
   setPositionPreset: (preset: PositionPreset) => Promise<AppStateSnapshot>;
   previewManualPosition: (x: number, y: number, anchorX?: PositionAnchorX) => void;
   commitManualPosition: (x: number, y: number, anchorX?: PositionAnchorX) => Promise<AppStateSnapshot>;
+
+  // Auth & Cloud Sync
+  startGoogleLoopbackSignIn: () => Promise<LoopbackSignInResult>;
+  cancelGoogleLoopbackSignIn: () => Promise<void>;
+  notifyAuthState: (account: AuthAccountState, options?: { interactiveLogin?: boolean }) => Promise<AppStateSnapshot>;
+  authSignOut: () => Promise<void>;
+  requestCloudSyncNow: () => Promise<void>;
 
   // Media
   getMedia: () => Promise<MediaState>;

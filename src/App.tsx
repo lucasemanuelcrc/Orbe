@@ -28,7 +28,16 @@ import {
   Waves,
   X,
 } from 'lucide-react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import { Loader2 } from 'lucide-react';
 import { getBridge } from './lib/bridge';
+import {
+  auth,
+  pushPreferencesToCloud,
+  serializeSettingsForSync,
+  syncProfileAndPreferencesOnLogin,
+} from './lib/firebase';
+import { LoginWindow } from './components/LoginWindow';
 import { SettingsCenter } from './components/SettingsCenter';
 import {
   playShortSound,
@@ -206,6 +215,7 @@ function SettingsWindowRoot({ initialCategory }: { initialCategory?: SettingsCat
 }
 
 export default function App() {
+  const bridge = useMemo(() => getBridge(), []);
   const windowParams = useMemo(() => {
     if (typeof window === 'undefined') {
       return { windowMode: null as string | null, section: undefined as SettingsCategory | undefined };
@@ -217,8 +227,46 @@ export default function App() {
     };
   }, []);
 
+  const [webAuthReady, setWebAuthReady] = useState(bridge.isElectron);
+  const [webUser, setWebUser] = useState<User | null>(null);
+
+  useEffect(() => {
+    if (bridge.isElectron) return;
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setWebUser(user);
+      setWebAuthReady(true);
+    });
+    return unsub;
+  }, [bridge.isElectron]);
+
+  if (windowParams.windowMode === 'login') {
+    return <LoginWindow bridge={bridge} mode="electron-window" />;
+  }
+
   if (windowParams.windowMode === 'settings') {
     return <SettingsWindowRoot initialCategory={windowParams.section} />;
+  }
+
+  if (!bridge.isElectron) {
+    if (!webAuthReady) {
+      return (
+        <div className="w-full h-full min-h-screen flex items-center justify-center bg-neutral-950 text-[#F2FAF6]">
+          <Loader2 className="w-5 h-5 text-emerald-400 animate-spin" />
+        </div>
+      );
+    }
+    if (!webUser) {
+      return (
+        <LoginWindow
+          bridge={bridge}
+          mode="web-gate"
+          onWebAuthenticated={(user) => {
+            setWebUser(user);
+            setWebAuthReady(true);
+          }}
+        />
+      );
+    }
   }
 
   return <OrbeIsland />;
@@ -249,6 +297,13 @@ function OrbeIsland() {
     useState<SettingsCategory>('general');
 
   const [appState, setAppState] = useState<AppStateSnapshot | null>(null);
+  const appStateRef = useRef<AppStateSnapshot | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(() => auth.currentUser);
+  const firebaseUserRef = useRef<User | null>(auth.currentUser);
+  const initialCloudSyncUidRef = useRef<string | null>(null);
+  const cloudSyncInFlightRef = useRef(false);
+  const lastSyncedHashRef = useRef<string | null>(null);
+  const cloudPushTimerRef = useRef<number | null>(null);
   const [media, setMedia] = useState<MediaState>({
     available: false,
     playing: false,
@@ -503,6 +558,196 @@ function OrbeIsland() {
     });
   }, [bridge, volume.muted]);
 
+  useEffect(() => {
+    appStateRef.current = appState;
+  }, [appState]);
+
+  useEffect(() => {
+    firebaseUserRef.current = firebaseUser;
+  }, [firebaseUser]);
+
+  const executeImmediateCloudSync = useCallback(async () => {
+    const user = firebaseUserRef.current;
+    const snap = appStateRef.current;
+    if (!user || !snap) return;
+
+    if (cloudPushTimerRef.current !== null) {
+      window.clearTimeout(cloudPushTimerRef.current);
+      cloudPushTimerRef.current = null;
+    }
+
+    const baseAccount = {
+      authenticated: true,
+      uid: user.uid,
+      displayName: user.displayName ?? null,
+      email: user.email ?? null,
+      photoURL: user.photoURL ?? null,
+      lastSyncedAtMs: snap.account.lastSyncedAtMs,
+    };
+
+    await bridge.notifyAuthState({
+      ...baseAccount,
+      syncStatus: 'syncing',
+      syncError: null,
+    });
+
+    try {
+      const targetHash = serializeSettingsForSync(snap.settings);
+      const res = await pushPreferencesToCloud(user, snap.settings);
+      if (!res.offline) {
+        lastSyncedHashRef.current = targetHash;
+      }
+      await bridge.notifyAuthState({
+        ...baseAccount,
+        lastSyncedAtMs: res.syncedAtMs,
+        syncStatus: res.offline ? 'offline' : 'synced',
+        syncError: null,
+      });
+    } catch (err) {
+      await bridge.notifyAuthState({
+        ...baseAccount,
+        syncStatus: 'error',
+        syncError: err instanceof Error ? err.message : 'Falha ao sincronizar preferências.',
+      });
+    }
+  }, [bridge]);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      if (!user) {
+        initialCloudSyncUidRef.current = null;
+        lastSyncedHashRef.current = null;
+        if (cloudPushTimerRef.current !== null) {
+          window.clearTimeout(cloudPushTimerRef.current);
+          cloudPushTimerRef.current = null;
+        }
+      }
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    if (!firebaseUser || !appState) return;
+    if (initialCloudSyncUidRef.current === firebaseUser.uid || cloudSyncInFlightRef.current) {
+      return;
+    }
+
+    if (
+      appState.account.authenticated &&
+      appState.account.uid === firebaseUser.uid &&
+      appState.account.lastSyncedAtMs !== null &&
+      appState.account.syncStatus !== 'syncing'
+    ) {
+      lastSyncedHashRef.current = serializeSettingsForSync(appState.settings);
+      initialCloudSyncUidRef.current = firebaseUser.uid;
+      return;
+    }
+
+    cloudSyncInFlightRef.current = true;
+    let cancelled = false;
+
+    const runInitialSync = async () => {
+      try {
+        const res = await syncProfileAndPreferencesOnLogin(firebaseUser, appState.settings);
+        if (cancelled) return;
+
+        if (res.appliedRemoteSettings) {
+          lastSyncedHashRef.current = serializeSettingsForSync(res.appliedRemoteSettings);
+          await bridge.applyRemoteSettings(res.appliedRemoteSettings);
+        } else if (!res.offline) {
+          lastSyncedHashRef.current = serializeSettingsForSync(appState.settings);
+        }
+
+        initialCloudSyncUidRef.current = firebaseUser.uid;
+        await bridge.notifyAuthState({
+          authenticated: true,
+          uid: firebaseUser.uid,
+          displayName: firebaseUser.displayName ?? null,
+          email: firebaseUser.email ?? null,
+          photoURL: firebaseUser.photoURL ?? null,
+          lastSyncedAtMs: res.syncedAtMs,
+          syncStatus: res.offline ? 'offline' : 'synced',
+          syncError: null,
+        });
+      } catch (err) {
+        if (cancelled) return;
+        initialCloudSyncUidRef.current = firebaseUser.uid;
+        await bridge.notifyAuthState({
+          authenticated: true,
+          uid: firebaseUser.uid,
+          displayName: firebaseUser.displayName ?? null,
+          email: firebaseUser.email ?? null,
+          photoURL: firebaseUser.photoURL ?? null,
+          lastSyncedAtMs: appState.account.lastSyncedAtMs,
+          syncStatus: 'error',
+          syncError: err instanceof Error ? err.message : 'Erro ao sincronizar com a conta.',
+        });
+      } finally {
+        cloudSyncInFlightRef.current = false;
+      }
+    };
+
+    void runInitialSync();
+    return () => {
+      cancelled = true;
+    };
+  }, [appState, bridge, firebaseUser]);
+
+  useEffect(() => {
+    if (!firebaseUser || !appState) return;
+    if (initialCloudSyncUidRef.current !== firebaseUser.uid) return;
+
+    const currentHash = serializeSettingsForSync(appState.settings);
+    if (lastSyncedHashRef.current === currentHash) return;
+
+    if (cloudPushTimerRef.current !== null) {
+      window.clearTimeout(cloudPushTimerRef.current);
+    }
+
+    const userSnapshot = firebaseUser;
+    const settingsSnapshot = appState.settings;
+    const prevSyncedAt = appState.account.lastSyncedAtMs;
+
+    cloudPushTimerRef.current = window.setTimeout(async () => {
+      cloudPushTimerRef.current = null;
+      try {
+        const res = await pushPreferencesToCloud(userSnapshot, settingsSnapshot);
+        if (!res.offline) {
+          lastSyncedHashRef.current = currentHash;
+        }
+        await bridge.notifyAuthState({
+          authenticated: true,
+          uid: userSnapshot.uid,
+          displayName: userSnapshot.displayName ?? null,
+          email: userSnapshot.email ?? null,
+          photoURL: userSnapshot.photoURL ?? null,
+          lastSyncedAtMs: res.syncedAtMs,
+          syncStatus: res.offline ? 'offline' : 'synced',
+          syncError: null,
+        });
+      } catch (err) {
+        await bridge.notifyAuthState({
+          authenticated: true,
+          uid: userSnapshot.uid,
+          displayName: userSnapshot.displayName ?? null,
+          email: userSnapshot.email ?? null,
+          photoURL: userSnapshot.photoURL ?? null,
+          lastSyncedAtMs: prevSyncedAt,
+          syncStatus: 'error',
+          syncError: err instanceof Error ? err.message : 'Erro ao salvar preferências na conta.',
+        });
+      }
+    }, 1500);
+
+    return () => {
+      if (cloudPushTimerRef.current !== null) {
+        window.clearTimeout(cloudPushTimerRef.current);
+        cloudPushTimerRef.current = null;
+      }
+    };
+  }, [appState, bridge, firebaseUser]);
+
   // Carregamento inicial e listeners IPC
   useEffect(() => {
     let mounted = true;
@@ -550,6 +795,8 @@ function OrbeIsland() {
         setPinned(true);
       } else if (cmd.type === 'play-sound' && cmd.soundKind) {
         playShortSound(cmd.soundKind, cmd.soundTone);
+      } else if (cmd.type === 'sync-now') {
+        void executeImmediateCloudSync();
       }
     });
 
@@ -560,7 +807,7 @@ function OrbeIsland() {
       unsubNav?.();
       unsubCmd();
     };
-  }, [bridge, refreshBrightness, refreshVolume]);
+  }, [bridge, executeImmediateCloudSync, refreshBrightness, refreshVolume]);
 
   const measureSizes = useCallback(() => {
     const pillEl = pillMeasureRef.current;

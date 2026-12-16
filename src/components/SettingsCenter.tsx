@@ -6,11 +6,13 @@ import {
   Keyboard,
   Layers,
   Lock,
+  LogOut,
   Maximize2,
   Minimize2,
   Move,
   Palette,
   Power,
+  RefreshCw,
   RotateCcw,
   Settings,
   Sliders,
@@ -19,6 +21,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { firebaseSignOut } from '../lib/firebase';
 import { playShortSound } from '../lib/sound';
 import {
   AlertTone,
@@ -82,7 +85,7 @@ const CATEGORIES: Array<{
   {
     id: 'account',
     label: 'Conta',
-    description: 'Espaço reservado para futura conta e sincronização do Orbe.',
+    description: 'Perfil Google conectado, sincronização de preferências e encerramento de sessão.',
     icon: User,
   },
 ];
@@ -251,9 +254,16 @@ export function SettingsCenter({
   const [isEditingFocusDurations, setIsEditingFocusDurations] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetSuccessNotice, setResetSuccessNotice] = useState(false);
+  const [avatarLoadFailed, setAvatarLoadFailed] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
 
   const settings = appState.settings;
   const layout = appState.layout;
+  const account = appState.account;
+
+  useEffect(() => {
+    setAvatarLoadFailed(false);
+  }, [account.photoURL]);
 
   useEffect(() => {
     setCategory(initialCategory);
@@ -457,7 +467,7 @@ export function SettingsCenter({
 
           <div className="flex flex-col gap-2.5 pt-4 border-t border-emerald-300/10">
             <div className="text-[11px] text-[#789084] px-1 leading-relaxed">
-              Armazenamento 100% local e offline neste dispositivo.
+              Preferências na conta; notas, lembretes e copiados locais.
             </div>
 
             <button
@@ -1500,20 +1510,54 @@ export function SettingsCenter({
             {/* 8. CONTA */}
             {category === 'account' && (
               <div className="flex flex-col gap-5">
-                <div className="p-5 rounded-2xl bg-[#0D1712]/85 border border-emerald-300/12 flex items-start justify-between gap-4">
-                  <div className="flex items-start gap-3.5 min-w-0">
-                    <div className="w-11 h-11 rounded-2xl bg-[#112019] border border-emerald-300/20 flex items-center justify-center shrink-0">
-                      <User className="w-5 h-5 text-emerald-300/80" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold text-[#F2FAF6]">
-                        Uso 100% local e offline
+                <div className="p-5 rounded-2xl bg-[#0D1712]/85 border border-emerald-300/14 flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-4 min-w-0">
+                    {account.photoURL && !avatarLoadFailed ? (
+                      <img
+                        src={account.photoURL}
+                        alt={account.displayName || 'Foto da conta'}
+                        referrerPolicy="no-referrer"
+                        onError={() => setAvatarLoadFailed(true)}
+                        className="w-12 h-12 rounded-2xl object-cover border border-emerald-300/25 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-12 h-12 rounded-2xl bg-[#12241C] border border-emerald-300/25 flex items-center justify-center shrink-0 font-display text-base font-semibold text-emerald-200">
+                        {(account.displayName || account.email || 'O')
+                          .trim()
+                          .charAt(0)
+                          .toUpperCase()}
                       </div>
-                      <p className="text-xs text-[#8FA69A] leading-relaxed mt-1">
-                        O Orbe funciona integralmente neste computador sem necessidade de cadastro,
-                        servidores externos ou coleta de dados. Esta área está reservada para o
-                        futuro sistema opcional de conta.
-                      </p>
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-[#F2FAF6] truncate">
+                        {account.displayName || 'Conta Google conectada'}
+                      </div>
+                      <div className="text-xs text-[#9BB3A6] truncate mt-0.5">
+                        {account.email || 'Sessão ativa'}
+                      </div>
+                      <div className="text-[11px] mt-1.5 flex items-center gap-1.5">
+                        {account.syncStatus === 'syncing' ? (
+                          <span className="text-emerald-300">Sincronizando preferências...</span>
+                        ) : account.syncStatus === 'offline' ? (
+                          <span className="text-amber-300/85">
+                            Modo offline — preferências salvas localmente
+                          </span>
+                        ) : account.syncStatus === 'error' ? (
+                          <span className="text-red-300">
+                            Falha na sincronização. Tente novamente.
+                          </span>
+                        ) : account.lastSyncedAtMs ? (
+                          <span className="text-emerald-300/90 tabular-nums">
+                            Sincronizado às{' '}
+                            {new Date(account.lastSyncedAtMs).toLocaleTimeString('pt-BR', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        ) : (
+                          <span className="text-[#8FA69A]">Preferências prontas na conta</span>
+                        )}
+                      </div>
                     </div>
                   </div>
                   <StatusIndicator status="functional" />
@@ -1521,45 +1565,62 @@ export function SettingsCenter({
 
                 <section className="rounded-2xl bg-[#0D1712]/85 border border-emerald-300/12 divide-y divide-emerald-300/[0.07]">
                   <SettingRow
-                    title="Autenticação Orbe"
-                    description="Login opcional para identificar seu perfil e preferências entre instalações."
-                    status="development"
+                    title="Sincronização de preferências na conta"
+                    description="Salva abas visíveis, posição, tempos de foco, sons e atalho global no seu perfil Google. Notas, lembretes e copiados continuam apenas neste PC."
+                    status="functional"
                     control={
                       <button
                         type="button"
-                        disabled
-                        aria-disabled="true"
-                        className="px-3.5 py-1.5 rounded-xl bg-[#080F0C] border border-emerald-300/10 text-xs text-[#7E968A] opacity-55 cursor-not-allowed whitespace-nowrap"
+                        disabled={account.syncStatus === 'syncing'}
+                        onClick={() => void bridge.requestCloudSyncNow()}
+                        className="px-3.5 py-2 rounded-xl bg-[#112019] border border-emerald-400/28 hover:bg-emerald-400/15 disabled:opacity-55 text-xs font-medium text-emerald-100 flex items-center gap-2 transition-colors cursor-pointer disabled:cursor-default whitespace-nowrap"
                       >
-                        Entrar (em breve)
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 text-emerald-300 ${
+                            account.syncStatus === 'syncing' ? 'animate-spin' : ''
+                          }`}
+                        />
+                        {account.syncStatus === 'syncing'
+                          ? 'Sincronizando...'
+                          : 'Sincronizar agora'}
                       </button>
                     }
                   />
                   <SettingRow
-                    title="Sincronização entre dispositivos"
-                    description="Sincronização criptografada de notas, lembretes e configurações em mais de um PC."
+                    title="Sessão Google conectada"
+                    description="Mantém o acesso direto à Orbe ao iniciar o Windows até que você encerre a sessão manualmente."
+                    status="functional"
+                    control={
+                      <button
+                        type="button"
+                        disabled={signingOut}
+                        onClick={async () => {
+                          setSigningOut(true);
+                          try {
+                            await firebaseSignOut();
+                            await bridge.authSignOut();
+                            onClosePreview?.();
+                          } finally {
+                            setSigningOut(false);
+                          }
+                        }}
+                        className="px-3.5 py-2 rounded-xl bg-[#111A16] border border-emerald-300/14 hover:bg-red-500/15 hover:border-red-400/35 hover:text-red-200 disabled:opacity-50 text-xs font-medium text-[#D6EAE0] flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        {signingOut ? 'Saindo...' : 'Sair da conta'}
+                      </button>
+                    }
+                  />
+                  <SettingRow
+                    title="Sincronização de notas e lembretes"
+                    description="Replicação em nuvem de notas rápidas, lembretes e histórico de área de transferência entre computadores."
                     status="unavailable"
                     control={
                       <ToggleSwitch
                         checked={false}
                         disabled
-                        label="Sincronização entre dispositivos"
+                        label="Sincronização de notas e lembretes"
                       />
-                    }
-                  />
-                  <SettingRow
-                    title="Backup automático do perfil"
-                    description="Exportação e restauração automática de configurações e dados locais."
-                    status="development"
-                    control={
-                      <button
-                        type="button"
-                        disabled
-                        aria-disabled="true"
-                        className="px-3.5 py-1.5 rounded-xl bg-[#080F0C] border border-emerald-300/10 text-xs text-[#7E968A] opacity-55 cursor-not-allowed whitespace-nowrap"
-                      >
-                        Em planejamento
-                      </button>
                     }
                   />
                 </section>

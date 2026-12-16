@@ -1,6 +1,7 @@
 import {
   AppSettings,
   AppStateSnapshot,
+  AuthAccountState,
   BrightnessState,
   ClipboardItem,
   FeatureSettings,
@@ -38,6 +39,17 @@ const createDefaultFeatures = (): FeatureSettings => ({
   reminders: { visible: true, enabled: true },
   clipboard: { visible: true, enabled: true },
   notes: { visible: true },
+});
+
+const createDefaultAccount = (): AuthAccountState => ({
+  authenticated: false,
+  uid: null,
+  displayName: null,
+  email: null,
+  photoURL: null,
+  lastSyncedAtMs: null,
+  syncStatus: 'idle',
+  syncError: null,
 });
 
 const createDefaultSettings = (): AppSettings => ({
@@ -272,6 +284,7 @@ function createBrowserFallback(): IlhinhaAPI {
           focusJustFinished: Boolean(parsed.focusJustFinished),
           shortcutError: null,
           layout: computeFallbackLayout(position, pillWidth),
+          account: parsed.account ?? createDefaultAccount(),
         };
       }
     } catch {
@@ -295,6 +308,7 @@ function createBrowserFallback(): IlhinhaAPI {
       focusJustFinished: false,
       shortcutError: null,
       layout: computeFallbackLayout(DEFAULT_POSITION, pillWidth),
+      account: createDefaultAccount(),
     };
   };
 
@@ -510,6 +524,19 @@ function createBrowserFallback(): IlhinhaAPI {
       persist();
       return structuredClone(state);
     },
+    applyRemoteSettings: async (remote: AppSettings) => {
+      const nextFeatures = mergeFeatures(createDefaultFeatures(), remote.features);
+      state = {
+        ...state,
+        settings: {
+          ...remote,
+          features: nextFeatures,
+          position: { ...remote.position },
+        },
+      };
+      persist();
+      return structuredClone(state);
+    },
     resetSettings: async () => {
       state = {
         ...state,
@@ -536,6 +563,30 @@ function createBrowserFallback(): IlhinhaAPI {
       cmdListeners.forEach((cb) => cb({ type: 'start-move-mode' }));
     },
     settingsWindowAction: () => {},
+    loginWindowAction: () => {},
+    startGoogleLoopbackSignIn: async () => ({
+      ok: false,
+      error: 'Fluxo de loopback disponível apenas no app desktop.',
+    }),
+    cancelGoogleLoopbackSignIn: async () => {},
+    notifyAuthState: async (account: AuthAccountState) => {
+      state = {
+        ...state,
+        account: { ...account },
+      };
+      persist();
+      return structuredClone(state);
+    },
+    authSignOut: async () => {
+      state = {
+        ...state,
+        account: createDefaultAccount(),
+      };
+      persist();
+    },
+    requestCloudSyncNow: async () => {
+      cmdListeners.forEach((cb) => cb({ type: 'sync-now' }));
+    },
     setPositionPreset: async (preset: PositionPreset) => {
       const nextPos: IslandPositionConfig = {
         ...state.settings.position,

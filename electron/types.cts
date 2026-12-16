@@ -144,11 +144,23 @@ export interface PersistedData {
   notes: QuickNoteItem[];
 }
 
+export interface AuthAccountState {
+  authenticated: boolean;
+  uid: string | null;
+  displayName: string | null;
+  email: string | null;
+  photoURL: string | null;
+  lastSyncedAtMs: number | null;
+  syncStatus: 'idle' | 'syncing' | 'synced' | 'offline' | 'error';
+  syncError: string | null;
+}
+
 export interface AppStateSnapshot extends PersistedData {
   firingReminderId: string | null;
   focusJustFinished: boolean;
   shortcutError: string | null;
   layout: IslandLayoutInfo;
+  account: AuthAccountState;
 }
 
 export interface MediaState {

@@ -4,6 +4,9 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.showWindowsNotification = showWindowsNotification;
+const crypto_1 = __importDefault(require("crypto"));
+const fs_1 = __importDefault(require("fs"));
+const http_1 = __importDefault(require("http"));
 const os_1 = __importDefault(require("os"));
 const path_1 = __importDefault(require("path"));
 const electron_1 = require("electron");
@@ -29,8 +32,12 @@ const VALID_PRESETS = [
 ];
 let mainWindow = null;
 let settingsWindow = null;
+let loginWindow = null;
 let tray = null;
 let isQuitting = false;
+let isAuthenticated = false;
+let mainWindowReady = false;
+let pendingInteractiveLogin = false;
 let isExpanded = false;
 let isDraggingWindow = false;
 let dragAnchorLock = null;
@@ -100,6 +107,20 @@ let firingReminderId = null;
 let focusJustFinished = false;
 let shortcutError = null;
 let pendingFocusCompletionNotice = null;
+function createEmptyAccountState() {
+    return {
+        authenticated: false,
+        uid: null,
+        displayName: null,
+        email: null,
+        photoURL: null,
+        lastSyncedAtMs: null,
+        syncStatus: 'idle',
+        syncError: null,
+    };
+}
+let accountState = createEmptyAccountState();
+let activeLoopbackCancel = null;
 const VALID_TONES = ['chime', 'bell', 'soft'];
 const VALID_AMBIENT = ['none', 'rain', 'brown', 'binaural'];
 function anchorFromPreset(preset) {
@@ -235,6 +256,7 @@ function getSnapshot() {
         focusJustFinished,
         shortcutError,
         layout,
+        account: { ...accountState },
     };
 }
 function broadcastState() {
@@ -244,6 +266,9 @@ function broadcastState() {
     }
     if (settingsWindow && !settingsWindow.isDestroyed()) {
         settingsWindow.webContents.send('app:state-changed', snapshot);
+    }
+    if (loginWindow && !loginWindow.isDestroyed()) {
+        loginWindow.webContents.send('app:state-changed', snapshot);
     }
 }
 function emptyMediaState() {
@@ -301,6 +326,10 @@ function applyGlobalShortcut(accelerator) {
     }
     try {
         const ok = electron_1.globalShortcut.register(trimmed, () => {
+            if (!isAuthenticated) {
+                focusLoginWindow();
+                return;
+            }
             if (!mainWindow || mainWindow.isDestroyed())
                 return;
             if (isExpanded && mainWindow.isVisible() && !hiddenByFullscreen) {
@@ -386,18 +415,11 @@ function createWindow() {
     mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: false });
     mainWindow.setIgnoreMouseEvents(true, { forward: true });
     mainWindow.once('ready-to-show', () => {
+        mainWindowReady = true;
         if (!mainWindow || mainWindow.isDestroyed())
             return;
-        applyWindowPosition();
-        mainWindow.showInactive();
-        if (pendingFocusStartupAlert) {
-            pendingFocusStartupAlert = false;
-            const notice = pendingFocusCompletionNotice ?? {
-                phaseCompleted: 'focus',
-                nextAutoPhase: null,
-            };
-            pendingFocusCompletionNotice = null;
-            triggerFocusCompletionAlerts(notice.phaseCompleted, notice.nextAutoPhase);
+        if (isAuthenticated) {
+            revealMainIsland(pendingInteractiveLogin);
         }
     });
     mainWindow.on('blur', () => {
@@ -423,7 +445,108 @@ function createWindow() {
         mainWindow.loadFile(path_1.default.join(electron_1.app.getAppPath(), 'dist', 'index.html'));
     }
 }
+function revealMainIsland(interactiveLogin = false) {
+    if (!mainWindow || mainWindow.isDestroyed())
+        return;
+    if (!mainWindowReady) {
+        pendingInteractiveLogin = interactiveLogin;
+        return;
+    }
+    applyWindowPosition();
+    hiddenByFullscreen = false;
+    if (interactiveLogin) {
+        mainWindow.show();
+    }
+    else {
+        mainWindow.showInactive();
+    }
+    mainWindow.setAlwaysOnTop(true, 'screen-saver');
+    if (pendingFocusStartupAlert) {
+        pendingFocusStartupAlert = false;
+        const notice = pendingFocusCompletionNotice ?? {
+            phaseCompleted: 'focus',
+            nextAutoPhase: null,
+        };
+        pendingFocusCompletionNotice = null;
+        triggerFocusCompletionAlerts(notice.phaseCompleted, notice.nextAutoPhase);
+    }
+}
+function createLoginWindow(showImmediately = false) {
+    if (loginWindow && !loginWindow.isDestroyed()) {
+        if (showImmediately) {
+            if (loginWindow.isMinimized())
+                loginWindow.restore();
+            loginWindow.show();
+            loginWindow.focus();
+        }
+        return;
+    }
+    const iconPath = (0, powershell_cjs_1.resolveResourceAsset)('icon.png');
+    loginWindow = new electron_1.BrowserWindow({
+        width: 480,
+        height: 560,
+        frame: false,
+        resizable: false,
+        maximizable: false,
+        minimizable: true,
+        fullscreenable: false,
+        center: true,
+        backgroundColor: '#060A08',
+        title: 'Orbe — Entrar',
+        icon: iconPath,
+        autoHideMenuBar: true,
+        show: false,
+        webPreferences: {
+            preload: path_1.default.join(__dirname, 'preload.cjs'),
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+        },
+    });
+    if (showImmediately) {
+        loginWindow.once('ready-to-show', () => {
+            if (loginWindow && !loginWindow.isDestroyed() && !isAuthenticated) {
+                loginWindow.show();
+                loginWindow.focus();
+            }
+        });
+    }
+    loginWindow.on('closed', () => {
+        loginWindow = null;
+        if (!isAuthenticated && !isQuitting) {
+            isQuitting = true;
+            electron_1.app.quit();
+        }
+    });
+    const query = { window: 'login' };
+    if (!electron_1.app.isPackaged && process.env.VITE_DEV_SERVER_URL !== 'false') {
+        const devUrl = process.env.VITE_DEV_SERVER_URL || 'http://127.0.0.1:3000';
+        const urlObj = new URL(devUrl);
+        urlObj.searchParams.set('window', 'login');
+        loginWindow.loadURL(urlObj.toString()).catch(() => {
+            loginWindow?.loadFile(path_1.default.join(electron_1.app.getAppPath(), 'dist', 'index.html'), { query });
+        });
+    }
+    else {
+        loginWindow.loadFile(path_1.default.join(electron_1.app.getAppPath(), 'dist', 'index.html'), { query });
+    }
+}
+function focusLoginWindow() {
+    if (loginWindow && !loginWindow.isDestroyed()) {
+        if (loginWindow.isMinimized())
+            loginWindow.restore();
+        loginWindow.show();
+        loginWindow.focus();
+    }
+    else {
+        createLoginWindow(true);
+    }
+}
 function openSettingsWindow(category) {
+    if (!isAuthenticated) {
+        focusLoginWindow();
+        return;
+    }
     if (settingsWindow && !settingsWindow.isDestroyed()) {
         if (settingsWindow.isMinimized()) {
             settingsWindow.restore();
@@ -499,6 +622,10 @@ function createTray() {
         {
             label: 'Abrir',
             click: () => {
+                if (!isAuthenticated) {
+                    focusLoginWindow();
+                    return;
+                }
                 if (mainWindow && !mainWindow.isDestroyed()) {
                     suppressBlurUntil = Date.now() + 350;
                     hiddenByFullscreen = false;
@@ -511,6 +638,10 @@ function createTray() {
         {
             label: 'Configurações',
             click: () => {
+                if (!isAuthenticated) {
+                    focusLoginWindow();
+                    return;
+                }
                 openSettingsWindow();
             },
         },
@@ -525,6 +656,10 @@ function createTray() {
     ]);
     tray.setContextMenu(contextMenu);
     tray.on('click', () => {
+        if (!isAuthenticated) {
+            focusLoginWindow();
+            return;
+        }
         if (mainWindow && !mainWindow.isDestroyed()) {
             suppressBlurUntil = Date.now() + 350;
             hiddenByFullscreen = false;
@@ -538,7 +673,7 @@ function startFullscreenMonitor() {
     if (fullscreenTimer)
         clearInterval(fullscreenTimer);
     fullscreenTimer = setInterval(async () => {
-        if (!mainWindow || mainWindow.isDestroyed() || isQuitting)
+        if (!isAuthenticated || !mainWindow || mainWindow.isDestroyed() || isQuitting)
             return;
         if (!persisted.settings.hideInFullscreen) {
             if (hiddenByFullscreen) {
@@ -890,6 +1025,10 @@ function showWindowsNotification(title, body) {
                 silent: true,
             });
             n.on('click', () => {
+                if (!isAuthenticated) {
+                    focusLoginWindow();
+                    return;
+                }
                 if (mainWindow && !mainWindow.isDestroyed()) {
                     hiddenByFullscreen = false;
                     mainWindow.show();
@@ -1032,7 +1171,322 @@ function registerBaseIpc() {
             settingsWindow.close();
         }
     });
+    electron_1.ipcMain.on('login-window:action', (_event, action) => {
+        if (!loginWindow || loginWindow.isDestroyed())
+            return;
+        if (action === 'minimize') {
+            loginWindow.minimize();
+        }
+        else if (action === 'close') {
+            if (activeLoopbackCancel) {
+                activeLoopbackCancel();
+            }
+            isQuitting = true;
+            loginWindow.close();
+            electron_1.app.quit();
+        }
+    });
+    electron_1.ipcMain.handle('auth:google-loopback-cancel', () => {
+        if (activeLoopbackCancel) {
+            activeLoopbackCancel();
+        }
+    });
+    electron_1.ipcMain.handle('auth:google-loopback-signin', async () => {
+        if (activeLoopbackCancel) {
+            activeLoopbackCancel();
+        }
+        let fbConfig;
+        try {
+            const configPath = path_1.default.join(electron_1.app.getAppPath(), 'firebase-applet-config.json');
+            const raw = JSON.parse(fs_1.default.readFileSync(configPath, 'utf-8'));
+            fbConfig = {
+                apiKey: raw.apiKey,
+                authDomain: raw.authDomain,
+                projectId: raw.projectId,
+                appId: raw.appId,
+            };
+            if (!fbConfig.apiKey || !fbConfig.authDomain) {
+                return { ok: false, error: 'Configuração do Firebase ausente para autenticação.' };
+            }
+        }
+        catch {
+            return { ok: false, error: 'Não foi possível carregar a configuração do Firebase.' };
+        }
+        const nonce = crypto_1.default.randomBytes(24).toString('hex');
+        return new Promise((resolve) => {
+            let finished = false;
+            let timeoutHandle = null;
+            let server = null;
+            const finish = (res) => {
+                if (finished)
+                    return;
+                finished = true;
+                activeLoopbackCancel = null;
+                if (timeoutHandle)
+                    clearTimeout(timeoutHandle);
+                try {
+                    server?.close();
+                }
+                catch {
+                    // ignora erro ao encerrar servidor local
+                }
+                resolve(res);
+            };
+            activeLoopbackCancel = () => {
+                finish({ ok: false, cancelled: true });
+            };
+            const htmlPage = `<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Entrar na Orbe com Google</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, Segoe UI, sans-serif; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      background: radial-gradient(circle at top, rgba(16,185,129,.16), transparent 55%), #060a08;
+      color: #f2faf6; padding: 24px;
+    }
+    .card {
+      width: 100%; max-width: 410px; border-radius: 22px; padding: 28px;
+      background: linear-gradient(180deg, rgba(16,27,22,.96), rgba(8,14,11,.98));
+      border: 1px solid rgba(110,231,183,.22);
+      box-shadow: 0 24px 60px rgba(0,0,0,.75);
+      text-align: center;
+    }
+    .eyes {
+      width: 58px; height: 28px; margin: 0 auto 18px; border-radius: 999px;
+      background: #0c1712; border: 1px solid rgba(110,231,183,.24);
+      display: flex; align-items: center; justify-content: center; gap: 7px;
+    }
+    .eye {
+      width: 5px; height: 12px; border-radius: 999px;
+      background: linear-gradient(180deg, #ecfdf5 0%, #34d399 100%);
+      box-shadow: 0 0 10px rgba(52,211,153,.55);
+    }
+    h1 { margin: 0 0 8px; font-size: 20px; font-weight: 600; }
+    p { margin: 0 0 22px; font-size: 13px; line-height: 1.5; color: #95aca0; }
+    button {
+      width: 100%; border: 0; border-radius: 14px; padding: 12px 18px; cursor: pointer;
+      background: #34d399; color: #03170f; font-weight: 600; font-size: 14px;
+      transition: background .15s ease;
+    }
+    button:hover { background: #6ee7b7; }
+    button:disabled { opacity: .6; cursor: default; }
+    .status { margin-top: 16px; font-size: 12px; color: #a7f3d0; min-height: 18px; }
+    .err { color: #fca5a5; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="eyes"><span class="eye"></span><span class="eye"></span></div>
+    <h1>Conectar conta Google à Orbe</h1>
+    <p>Confirme sua conta Google abaixo para salvar seu perfil e preferências com segurança.</p>
+    <button id="login-btn" type="button">Continuar com Google</button>
+    <div id="status" class="status"></div>
+  </div>
+  <script type="module">
+    import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js';
+    import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
+
+    const fbConfig = ${JSON.stringify(fbConfig)};
+    const expectedNonce = ${JSON.stringify(nonce)};
+    const btn = document.getElementById('login-btn');
+    const statusEl = document.getElementById('status');
+
+    const app = initializeApp(fbConfig);
+    const auth = getAuth(app);
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      statusEl.className = 'status';
+      statusEl.textContent = 'Aguardando confirmação do Google...';
+      try {
+        const result = await signInWithPopup(auth, provider);
+        const cred = GoogleAuthProvider.credentialFromResult(result);
+        const idToken = cred?.idToken || '';
+        const accessToken = cred?.accessToken || '';
+        if (!idToken && !accessToken) {
+          throw new Error('Não foi possível obter a credencial da conta.');
+        }
+        const resp = await fetch('/callback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ nonce: expectedNonce, idToken, accessToken })
+        });
+        if (!resp.ok) {
+          throw new Error('Falha ao retornar os dados para a Orbe.');
+        }
+        try { await signOut(auth); } catch {}
+        btn.style.display = 'none';
+        statusEl.textContent = 'Login concluído! Você já pode voltar para a janela da Orbe.';
+        setTimeout(() => { try { window.close(); } catch {} }, 800);
+      } catch (err) {
+        btn.disabled = false;
+        statusEl.className = 'status err';
+        const code = err && err.code ? String(err.code) : '';
+        if (code === 'auth/popup-closed-by-user') {
+          statusEl.textContent = 'Janela fechada antes de concluir. Clique para tentar novamente.';
+        } else if (code === 'auth/popup-blocked') {
+          statusEl.textContent = 'Pop-up bloqueado pelo navegador. Permita o pop-up e clique novamente.';
+        } else {
+          statusEl.textContent = (err && err.message) ? err.message : 'Erro ao autenticar com o Google.';
+        }
+      }
+    });
+  </script>
+</body>
+</html>`;
+            server = http_1.default.createServer((req, res) => {
+                const remote = req.socket.remoteAddress || '';
+                if (remote !== '127.0.0.1' && remote !== '::1' && remote !== '::ffff:127.0.0.1') {
+                    res.writeHead(403);
+                    res.end('Forbidden');
+                    return;
+                }
+                const reqUrl = new URL(req.url || '/', 'http://localhost');
+                if (req.method === 'GET' && reqUrl.pathname === '/auth') {
+                    if (reqUrl.searchParams.get('nonce') !== nonce) {
+                        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+                        res.end('Sessão inválida');
+                        return;
+                    }
+                    res.writeHead(200, {
+                        'Content-Type': 'text/html; charset=utf-8',
+                        'Cache-Control': 'no-store',
+                    });
+                    res.end(htmlPage);
+                    return;
+                }
+                if (req.method === 'POST' && reqUrl.pathname === '/callback') {
+                    let body = '';
+                    let totalBytes = 0;
+                    req.on('data', (chunk) => {
+                        totalBytes += chunk.length;
+                        if (totalBytes <= 65_536) {
+                            body += chunk.toString('utf8');
+                        }
+                    });
+                    req.on('end', () => {
+                        try {
+                            const parsed = JSON.parse(body);
+                            if (parsed.nonce !== nonce || (!parsed.idToken && !parsed.accessToken)) {
+                                res.writeHead(400, { 'Content-Type': 'application/json' });
+                                res.end(JSON.stringify({ ok: false }));
+                                return;
+                            }
+                            res.writeHead(200, { 'Content-Type': 'application/json' });
+                            res.end(JSON.stringify({ ok: true }));
+                            if (loginWindow && !loginWindow.isDestroyed()) {
+                                if (loginWindow.isMinimized())
+                                    loginWindow.restore();
+                                loginWindow.show();
+                                loginWindow.focus();
+                            }
+                            finish({
+                                ok: true,
+                                idToken: parsed.idToken || undefined,
+                                accessToken: parsed.accessToken || undefined,
+                            });
+                        }
+                        catch {
+                            res.writeHead(400, { 'Content-Type': 'application/json' });
+                            res.end(JSON.stringify({ ok: false }));
+                        }
+                    });
+                    return;
+                }
+                res.writeHead(404);
+                res.end('Not found');
+            });
+            server.on('error', () => {
+                finish({
+                    ok: false,
+                    error: 'Não foi possível iniciar o servidor local de autenticação.',
+                });
+            });
+            server.listen(0, () => {
+                const addr = server?.address();
+                if (!addr || typeof addr === 'string') {
+                    finish({ ok: false, error: 'Porta local indisponível para autenticação.' });
+                    return;
+                }
+                const authUrl = `http://localhost:${addr.port}/auth?nonce=${nonce}`;
+                void electron_1.shell.openExternal(authUrl).catch(() => {
+                    finish({ ok: false, error: 'Não foi possível abrir o navegador para login.' });
+                });
+            });
+            timeoutHandle = setTimeout(() => {
+                finish({
+                    ok: false,
+                    error: 'Tempo limite excedido aguardando o login no navegador.',
+                });
+            }, 180_000);
+        });
+    });
+    electron_1.ipcMain.handle('auth:notify-session', (_event, nextAccount, options) => {
+        const wasAuthenticated = isAuthenticated;
+        accountState = {
+            authenticated: Boolean(nextAccount?.authenticated),
+            uid: nextAccount?.uid ?? null,
+            displayName: nextAccount?.displayName ?? null,
+            email: nextAccount?.email ?? null,
+            photoURL: nextAccount?.photoURL ?? null,
+            lastSyncedAtMs: nextAccount?.lastSyncedAtMs ?? null,
+            syncStatus: nextAccount?.syncStatus ?? 'idle',
+            syncError: nextAccount?.syncError ?? null,
+        };
+        if (accountState.authenticated) {
+            isAuthenticated = true;
+            if (loginWindow && !loginWindow.isDestroyed()) {
+                loginWindow.close();
+                loginWindow = null;
+            }
+            if (!wasAuthenticated) {
+                revealMainIsland(Boolean(options?.interactiveLogin));
+            }
+        }
+        else {
+            isAuthenticated = false;
+            if (mainWindow && !mainWindow.isDestroyed()) {
+                isExpanded = false;
+                mainWindow.hide();
+            }
+            if (settingsWindow && !settingsWindow.isDestroyed()) {
+                settingsWindow.close();
+                settingsWindow = null;
+            }
+            focusLoginWindow();
+        }
+        broadcastState();
+        return getSnapshot();
+    });
+    electron_1.ipcMain.handle('auth:sign-out', () => {
+        isAuthenticated = false;
+        accountState = createEmptyAccountState();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            isExpanded = false;
+            mainWindow.hide();
+        }
+        if (settingsWindow && !settingsWindow.isDestroyed()) {
+            settingsWindow.close();
+            settingsWindow = null;
+        }
+        broadcastState();
+        focusLoginWindow();
+    });
+    electron_1.ipcMain.handle('auth:request-sync-now', () => {
+        if (isAuthenticated && mainWindow && !mainWindow.isDestroyed()) {
+            sendIslandCommand({ type: 'sync-now' });
+        }
+    });
     electron_1.ipcMain.handle('island:start-move', () => {
+        if (!isAuthenticated)
+            return;
         if (mainWindow && !mainWindow.isDestroyed()) {
             hiddenByFullscreen = false;
             mainWindow.show();
@@ -1201,6 +1655,110 @@ function registerBaseIpc() {
             persisted.focus.durationSeconds = phaseSec;
             persisted.focus.remainingSeconds = phaseSec;
         }
+        (0, storage_cjs_1.savePersistedData)(persisted);
+        broadcastState();
+        return getSnapshot();
+    });
+    electron_1.ipcMain.handle('settings:apply-remote', (_event, remote) => {
+        const prevShortcut = persisted.settings.globalShortcut;
+        const prevStartup = persisted.settings.launchAtStartup;
+        const prevMediaEnabled = persisted.settings.features.media.enabled;
+        const nextFocusMin = typeof remote.focusDefaultMinutes === 'number' && Number.isFinite(remote.focusDefaultMinutes)
+            ? Math.min(180, Math.max(1, Math.round(remote.focusDefaultMinutes)))
+            : persisted.settings.focusDefaultMinutes;
+        const nextBreakMin = typeof remote.focusBreakMinutes === 'number' && Number.isFinite(remote.focusBreakMinutes)
+            ? Math.min(60, Math.max(1, Math.round(remote.focusBreakMinutes)))
+            : persisted.settings.focusBreakMinutes;
+        const nextPreset = remote.position?.preset && VALID_PRESETS.includes(remote.position.preset)
+            ? remote.position.preset
+            : persisted.settings.position.preset;
+        const nextPosMode = remote.position?.mode === 'manual' ? 'manual' : 'preset';
+        const nextPosition = {
+            mode: nextPosMode,
+            preset: nextPreset,
+            x: typeof remote.position?.x === 'number' && Number.isFinite(remote.position.x)
+                ? Math.min(10000, Math.max(0, Math.round(remote.position.x)))
+                : 0,
+            y: typeof remote.position?.y === 'number' && Number.isFinite(remote.position.y)
+                ? Math.min(10000, Math.max(0, Math.round(remote.position.y)))
+                : 0,
+            ...(remote.position?.anchorX
+                ? {
+                    anchorX: sanitizeAnchorX(remote.position.anchorX, anchorFromPreset(nextPreset)),
+                }
+                : {}),
+            ...(typeof remote.position?.anchorPillWidth === 'number' &&
+                Number.isFinite(remote.position.anchorPillWidth)
+                ? {
+                    anchorPillWidth: Math.min(240, Math.max(72, Math.round(remote.position.anchorPillWidth))),
+                }
+                : {}),
+        };
+        const nextFeatures = {
+            media: {
+                visible: Boolean(remote.features?.media?.visible ?? true),
+                enabled: Boolean(remote.features?.media?.enabled ?? true),
+            },
+            focus: {
+                visible: Boolean(remote.features?.focus?.visible ?? true),
+                enabled: Boolean(remote.features?.focus?.enabled ?? true),
+            },
+            reminders: {
+                visible: Boolean(remote.features?.reminders?.visible ?? true),
+                enabled: Boolean(remote.features?.reminders?.enabled ?? true),
+            },
+            clipboard: {
+                visible: Boolean(remote.features?.clipboard?.visible ?? true),
+                enabled: Boolean(remote.features?.clipboard?.enabled ?? true),
+            },
+            notes: {
+                visible: Boolean(remote.features?.notes?.visible ?? true),
+            },
+        };
+        persisted.settings = {
+            autoExpandOnHover: Boolean(remote.autoExpandOnHover),
+            autoMinimizeIdle: Boolean(remote.autoMinimizeIdle),
+            hideInFullscreen: Boolean(remote.hideInFullscreen),
+            focusDefaultMinutes: nextFocusMin,
+            focusBreakMinutes: nextBreakMin,
+            focusAutoCycle: Boolean(remote.focusAutoCycle),
+            soundEnabled: Boolean(remote.soundEnabled),
+            focusAlertTone: VALID_TONES.includes(remote.focusAlertTone)
+                ? remote.focusAlertTone
+                : persisted.settings.focusAlertTone,
+            reminderAlertTone: VALID_TONES.includes(remote.reminderAlertTone)
+                ? remote.reminderAlertTone
+                : persisted.settings.reminderAlertTone,
+            ambientSound: VALID_AMBIENT.includes(remote.ambientSound)
+                ? remote.ambientSound
+                : persisted.settings.ambientSound,
+            ambientVolume: typeof remote.ambientVolume === 'number' && Number.isFinite(remote.ambientVolume)
+                ? Math.max(0, Math.min(100, Math.round(remote.ambientVolume)))
+                : persisted.settings.ambientVolume,
+            globalShortcut: typeof remote.globalShortcut === 'string'
+                ? remote.globalShortcut.trim().slice(0, 64)
+                : persisted.settings.globalShortcut,
+            launchAtStartup: Boolean(remote.launchAtStartup),
+            showPcMonitor: Boolean(remote.showPcMonitor),
+            straightAxisLock: Boolean(remote.straightAxisLock),
+            features: nextFeatures,
+            position: nextPosition,
+        };
+        if (persisted.settings.globalShortcut !== prevShortcut) {
+            applyGlobalShortcut(persisted.settings.globalShortcut);
+        }
+        if (persisted.settings.launchAtStartup !== prevStartup) {
+            applyLoginItemSetting(persisted.settings.launchAtStartup);
+        }
+        if (persisted.settings.features.media.enabled !== prevMediaEnabled) {
+            syncMediaMonitoring(persisted.settings.features.media.enabled);
+        }
+        if (persisted.focus.status === 'idle') {
+            const phaseSec = (persisted.focus.phase === 'break' ? nextBreakMin : nextFocusMin) * 60;
+            persisted.focus.durationSeconds = phaseSec;
+            persisted.focus.remainingSeconds = phaseSec;
+        }
+        applyWindowPosition();
         (0, storage_cjs_1.savePersistedData)(persisted);
         broadcastState();
         return getSnapshot();
@@ -1484,6 +2042,10 @@ if (!gotSingleLock) {
 }
 else {
     electron_1.app.on('second-instance', () => {
+        if (!isAuthenticated) {
+            focusLoginWindow();
+            return;
+        }
         if (mainWindow && !mainWindow.isDestroyed()) {
             hiddenByFullscreen = false;
             mainWindow.show();
@@ -1497,6 +2059,7 @@ else {
         persisted = (0, storage_cjs_1.loadPersistedData)();
         reconcileOnStartup();
         registerBaseIpc();
+        createLoginWindow(false);
         createWindow();
         createTray();
         if (persisted.settings.features.media.enabled) {
@@ -1520,6 +2083,9 @@ else {
     });
     electron_1.app.on('before-quit', () => {
         isQuitting = true;
+        if (activeLoopbackCancel) {
+            activeLoopbackCancel();
+        }
         try {
             electron_1.globalShortcut.unregisterAll();
         }

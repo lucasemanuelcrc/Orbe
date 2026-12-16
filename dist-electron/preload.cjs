@@ -32,17 +32,27 @@ const api = {
         electron_1.ipcRenderer.send('island:set-dragging', dragging);
     },
     updateSettings: (partial) => electron_1.ipcRenderer.invoke('settings:update', partial),
+    applyRemoteSettings: (settings) => electron_1.ipcRenderer.invoke('settings:apply-remote', settings),
     resetSettings: () => electron_1.ipcRenderer.invoke('settings:reset'),
     openSettings: (category) => electron_1.ipcRenderer.invoke('settings:open', category),
     startMoveMode: () => electron_1.ipcRenderer.invoke('island:start-move'),
     settingsWindowAction: (action) => {
         electron_1.ipcRenderer.send('settings-window:action', action);
     },
+    loginWindowAction: (action) => {
+        electron_1.ipcRenderer.send('login-window:action', action);
+    },
     setPositionPreset: (preset) => electron_1.ipcRenderer.invoke('position:set-preset', preset),
     previewManualPosition: (x, y, anchorX) => {
         electron_1.ipcRenderer.send('position:preview-manual', x, y, anchorX);
     },
     commitManualPosition: (x, y, anchorX) => electron_1.ipcRenderer.invoke('position:commit-manual', x, y, anchorX),
+    // Auth & Cloud Sync
+    startGoogleLoopbackSignIn: () => electron_1.ipcRenderer.invoke('auth:google-loopback-signin'),
+    cancelGoogleLoopbackSignIn: () => electron_1.ipcRenderer.invoke('auth:google-loopback-cancel'),
+    notifyAuthState: (account, options) => electron_1.ipcRenderer.invoke('auth:notify-session', account, options),
+    authSignOut: () => electron_1.ipcRenderer.invoke('auth:sign-out'),
+    requestCloudSyncNow: () => electron_1.ipcRenderer.invoke('auth:request-sync-now'),
     // Media
     getMedia: () => electron_1.ipcRenderer.invoke('media:get'),
     onMediaUpdate: (cb) => {
