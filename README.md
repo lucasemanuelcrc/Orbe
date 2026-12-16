@@ -1,11 +1,40 @@
-<div align="center">
+# Ilhinha
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Ilha flutuante minimalista e local para Windows 10/11, fixa no topo central da tela. Funciona totalmente offline, sem APIs, chaves, contas ou servidores.
 
-  <h1>Built with AI Studio</h2>
+## O que faz
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+- **Janela flutuante discreta**: pílula recolhida que expande com animação suave ao passar o mouse ou clicar, fica sempre no topo, fora da barra de tarefas, e se oculta quando outro aplicativo entra em tela cheia.
+- **Mídia tocando (SMTC)**: exibe título, artista e capa do que está tocando no Windows (Spotify, navegadores etc.) com botões de anterior, play/pausa e próxima via um único processo PowerShell contínuo.
+- **Brilho da tela**: controle deslizante com leitura ao abrir o painel e aplicação apenas ao soltar o controle (tenta WMI para notebooks e DDC/CI via `dxva2.dll` para monitores externos; se o monitor não suportar, oculta o controle e exibe o motivo).
+- **Foco**: timer configurável (padrão de 25 min) com iniciar, pausar, continuar e zerar, salvando o horário final em disco para continuar corretamente ao reabrir, além de som curto e notificação do Windows ao terminar.
+- **Lembretes**: criação, edição e exclusão de lembretes com data (hoje ou específica), horário e repetição opcional (nunca, diário, dias úteis). Lembretes vencidos com o app fechado aparecem como **Atrasado**, e no horário a ilha abre sozinha com **Feito** e **Adiar 10 min**.
+- **Prioridade na pílula fechada**: Lembrete disparando > tempo do foco > título da música (rolando).
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Requisitos
 
-</div>
+- Windows 10 ou Windows 11 (64 bits)
+- Node.js 22.12+ e npm (para desenvolvimento e geração do instalador)
+- Windows PowerShell (`powershell.exe`, incluído no Windows)
+
+## Comandos
+
+```bash
+npm install
+npm run dev
+npm run dist
+```
+
+- `npm run dev`: inicia o servidor Vite e abre o Electron em modo de desenvolvimento.
+- `npm run build`: valida tipos e compila o frontend e o processo principal do Electron.
+- `npm run dist`: gera o instalador `.exe` (NSIS) na pasta `release`.
+
+## Onde fica o instalador e aviso do Windows
+
+Após executar `npm run dist`, o instalador será gerado em:
+
+```text
+release/Ilhinha-Setup-1.0.0.exe
+```
+
+Como o instalador não possui assinatura digital, o Windows SmartScreen pode exibir a tela **"O Windows protegeu o computador"**. Para instalar normalmente, clique em **Mais informações** e depois em **Executar assim mesmo**.
