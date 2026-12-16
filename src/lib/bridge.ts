@@ -2,6 +2,7 @@ import {
   AppSettings,
   AppStateSnapshot,
   BrightnessState,
+  ClipboardItem,
   FocusPhase,
   IlhinhaAPI,
   IslandCommand,
@@ -10,7 +11,9 @@ import {
   MediaState,
   PositionAnchorX,
   PositionPreset,
+  QuickNoteItem,
   ReminderRepeat,
+  SystemStats,
   VolumeState,
 } from '../types/ilhinha';
 
@@ -87,9 +90,9 @@ function computeFallbackLayout(
     horizontalAnchor = pos.anchorX;
   } else {
     const centerX = margin + resolvedX + pillW / 2;
-    if (centerX - 198 < margin) {
+    if (centerX - 212 < margin) {
       horizontalAnchor = 'left';
-    } else if (centerX + 198 > vw - margin) {
+    } else if (centerX + 212 > vw - margin) {
       horizontalAnchor = 'right';
     }
   }
@@ -162,6 +165,7 @@ function createBrowserFallback(): IlhinhaAPI {
           ambientVolume: parsed.settings?.ambientVolume ?? 35,
           globalShortcut: parsed.settings?.globalShortcut ?? 'Alt+Space',
           launchAtStartup: parsed.settings?.launchAtStartup ?? false,
+          showPcMonitor: parsed.settings?.showPcMonitor ?? false,
           position,
         };
 
@@ -177,6 +181,8 @@ function createBrowserFallback(): IlhinhaAPI {
             completedAtMs: parsed.focus?.completedAtMs ?? null,
           },
           reminders: Array.isArray(parsed.reminders) ? parsed.reminders : [],
+          clipboard: Array.isArray(parsed.clipboard) ? parsed.clipboard.slice(0, 25) : [],
+          notes: Array.isArray(parsed.notes) ? parsed.notes.slice(0, 50) : [],
           firingReminderId: parsed.firingReminderId ?? null,
           focusJustFinished: Boolean(parsed.focusJustFinished),
           shortcutError: null,
@@ -200,6 +206,7 @@ function createBrowserFallback(): IlhinhaAPI {
         ambientVolume: 35,
         globalShortcut: 'Alt+Space',
         launchAtStartup: false,
+        showPcMonitor: false,
         position: { ...DEFAULT_POSITION },
       },
       focus: {
@@ -212,6 +219,8 @@ function createBrowserFallback(): IlhinhaAPI {
         completedAtMs: null,
       },
       reminders: [],
+      clipboard: [],
+      notes: [],
       firingReminderId: null,
       focusJustFinished: false,
       shortcutError: null,
@@ -241,6 +250,34 @@ function createBrowserFallback(): IlhinhaAPI {
     ) {
       state.layout = nextLayout;
       listeners.forEach((cb) => cb(structuredClone(state)));
+    }
+  });
+
+  window.addEventListener('copy', () => {
+    try {
+      const selected = window.getSelection()?.toString() || '';
+      if (!selected.trim()) return;
+      const text = selected.slice(0, 12_000);
+      const now = Date.now();
+      const idx = state.clipboard.findIndex((c) => c.text === text);
+      if (idx >= 0) {
+        state.clipboard[idx] = { ...state.clipboard[idx], updatedAtMs: now };
+      } else {
+        const next: ClipboardItem = {
+          id: `clip_${now}_${Math.random().toString(36).slice(2, 7)}`,
+          text,
+          pinned: false,
+          createdAtMs: now,
+          updatedAtMs: now,
+        };
+        state.clipboard.unshift(next);
+      }
+      const pinned = state.clipboard.filter((c) => c.pinned).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      const unpinned = state.clipboard.filter((c) => !c.pinned).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      state.clipboard = [...pinned.slice(0, 25), ...unpinned.slice(0, Math.max(0, 25 - pinned.length))];
+      persist();
+    } catch {
+      // ignora
     }
   });
 
@@ -608,6 +645,72 @@ function createBrowserFallback(): IlhinhaAPI {
       persist();
       return structuredClone(state);
     },
+    clipboardCopy: async (id: string) => {
+      const item = state.clipboard.find((c) => c.id === id);
+      if (item && navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(item.text);
+        } catch {
+          // ignora restrição de foco no navegador
+        }
+      }
+      return structuredClone(state);
+    },
+    clipboardTogglePin: async (id: string) => {
+      state.clipboard = state.clipboard.map((c) =>
+        c.id === id ? { ...c, pinned: !c.pinned } : c
+      );
+      const pinned = state.clipboard.filter((c) => c.pinned).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      const unpinned = state.clipboard.filter((c) => !c.pinned).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      state.clipboard = [...pinned, ...unpinned];
+      persist();
+      return structuredClone(state);
+    },
+    clipboardDelete: async (id: string) => {
+      state.clipboard = state.clipboard.filter((c) => c.id !== id);
+      persist();
+      return structuredClone(state);
+    },
+    clipboardClear: async () => {
+      const hasUnpinned = state.clipboard.some((c) => !c.pinned);
+      state.clipboard = hasUnpinned ? state.clipboard.filter((c) => c.pinned) : [];
+      persist();
+      return structuredClone(state);
+    },
+    noteSave: async (input: { id?: string; title: string; content: string }) => {
+      const title = input.title.slice(0, 80).trim();
+      const content = input.content.slice(0, 20_000);
+      const now = Date.now();
+      const idx = input.id ? state.notes.findIndex((n) => n.id === input.id) : -1;
+      if (idx >= 0) {
+        state.notes[idx] = { ...state.notes[idx], title, content, updatedAtMs: now };
+        state.notes.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      } else if (title || content.trim()) {
+        const next: QuickNoteItem = {
+          id: input.id || `note_${now}_${Math.random().toString(36).slice(2, 7)}`,
+          title,
+          content,
+          createdAtMs: now,
+          updatedAtMs: now,
+        };
+        state.notes = [next, ...state.notes].slice(0, 50);
+      }
+      persist();
+      return structuredClone(state);
+    },
+    noteDelete: async (id: string) => {
+      state.notes = state.notes.filter((n) => n.id !== id);
+      persist();
+      return structuredClone(state);
+    },
+    getSystemStats: async (): Promise<SystemStats> => ({
+      supported: false,
+      cpuPercent: 0,
+      ramPercent: 0,
+      ramUsedGb: 0,
+      ramTotalGb: 0,
+      cpuCores: typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4,
+    }),
     quitApp: () => {},
   };
 }

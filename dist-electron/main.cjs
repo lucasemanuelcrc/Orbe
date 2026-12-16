@@ -4,6 +4,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.showWindowsNotification = showWindowsNotification;
+const os_1 = __importDefault(require("os"));
 const path_1 = __importDefault(require("path"));
 const electron_1 = require("electron");
 const powershell_cjs_1 = require("./powershell.cjs");
@@ -11,9 +12,9 @@ const media_cjs_1 = require("./media.cjs");
 const brightness_cjs_1 = require("./brightness.cjs");
 const volume_cjs_1 = require("./volume.cjs");
 const storage_cjs_1 = require("./storage.cjs");
-const WIN_WIDTH = 480;
-const WIN_HEIGHT = 480;
-const EXPANDED_W = 396;
+const WIN_WIDTH = 500;
+const WIN_HEIGHT = 540;
+const EXPANDED_W = 424;
 const PILL_H = 34;
 const PAD_X = 24;
 const PAD_Y = 20;
@@ -37,6 +38,9 @@ let hiddenByFullscreen = false;
 let fullscreenTimer = null;
 let cursorWatchTimer = null;
 let schedulerTimer = null;
+let clipboardTimer = null;
+let lastObservedClipboardText = '';
+let prevCpuTotals = null;
 let fullscreenCheckBusy = false;
 let pendingFocusStartupAlert = false;
 let suppressBlurUntil = 0;
@@ -60,6 +64,7 @@ let persisted = {
         ambientVolume: 35,
         globalShortcut: 'Alt+Space',
         launchAtStartup: false,
+        showPcMonitor: false,
         position: {
             mode: 'preset',
             preset: 'top-center',
@@ -78,6 +83,8 @@ let persisted = {
         completedAtMs: null,
     },
     reminders: [],
+    clipboard: [],
+    notes: [],
 };
 let firingReminderId = null;
 let focusJustFinished = false;
@@ -205,6 +212,8 @@ function getSnapshot() {
         },
         focus: { ...persisted.focus },
         reminders: persisted.reminders.map((r) => ({ ...r })),
+        clipboard: persisted.clipboard.map((c) => ({ ...c })),
+        notes: persisted.notes.map((n) => ({ ...n })),
         firingReminderId,
         focusJustFinished,
         shortcutError,
@@ -658,6 +667,104 @@ function startScheduler() {
         }
     }, 1000);
 }
+function sortAndTrimClipboard(items) {
+    const pinned = items
+        .filter((i) => i.pinned)
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+    const unpinned = items
+        .filter((i) => !i.pinned)
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+    const remainingSlots = Math.max(0, storage_cjs_1.MAX_CLIPBOARD_ITEMS - pinned.length);
+    return [...pinned.slice(0, storage_cjs_1.MAX_CLIPBOARD_ITEMS), ...unpinned.slice(0, remainingSlots)];
+}
+function startClipboardWatcher() {
+    if (clipboardTimer)
+        clearInterval(clipboardTimer);
+    let clipboardPollBusy = false;
+    void Promise.resolve(electron_1.clipboard.readText())
+        .then((initial) => {
+        lastObservedClipboardText = initial || '';
+    })
+        .catch(() => {
+        lastObservedClipboardText = '';
+    });
+    clipboardTimer = setInterval(async () => {
+        if (isQuitting || clipboardPollBusy)
+            return;
+        clipboardPollBusy = true;
+        try {
+            const raw = (await electron_1.clipboard.readText()) || '';
+            if (!raw.trim() || raw === lastObservedClipboardText)
+                return;
+            lastObservedClipboardText = raw;
+            const text = raw.slice(0, 12_000);
+            const now = Date.now();
+            const existingIdx = persisted.clipboard.findIndex((c) => c.text === text);
+            if (existingIdx >= 0) {
+                persisted.clipboard[existingIdx] = {
+                    ...persisted.clipboard[existingIdx],
+                    updatedAtMs: now,
+                };
+            }
+            else {
+                persisted.clipboard.unshift({
+                    id: `clip_${now}_${Math.random().toString(36).slice(2, 7)}`,
+                    text,
+                    pinned: false,
+                    createdAtMs: now,
+                    updatedAtMs: now,
+                });
+            }
+            persisted.clipboard = sortAndTrimClipboard(persisted.clipboard);
+            (0, storage_cjs_1.savePersistedData)(persisted);
+            broadcastState();
+        }
+        catch {
+            // ignora erro pontual ao ler área de transferência
+        }
+        finally {
+            clipboardPollBusy = false;
+        }
+    }, 750);
+}
+function readCpuTotals() {
+    const cpus = os_1.default.cpus();
+    let idle = 0;
+    let total = 0;
+    for (const cpu of cpus) {
+        const t = cpu.times;
+        idle += t.idle;
+        total += t.user + t.nice + t.sys + t.idle + t.irq;
+    }
+    return { idle, total };
+}
+async function readSystemStats() {
+    if (!prevCpuTotals) {
+        prevCpuTotals = readCpuTotals();
+        await new Promise((resolve) => setTimeout(resolve, 220));
+    }
+    const curr = readCpuTotals();
+    const totalDiff = curr.total - prevCpuTotals.total;
+    const idleDiff = curr.idle - prevCpuTotals.idle;
+    prevCpuTotals = curr;
+    const cpuPercent = totalDiff > 0
+        ? Math.min(100, Math.max(0, Math.round(((totalDiff - idleDiff) / totalDiff) * 100)))
+        : 0;
+    const totalMem = os_1.default.totalmem();
+    const freeMem = os_1.default.freemem();
+    const usedMem = Math.max(0, totalMem - freeMem);
+    const ramPercent = totalMem > 0 ? Math.min(100, Math.max(0, Math.round((usedMem / totalMem) * 100))) : 0;
+    const ramUsedGb = Math.round((usedMem / 1024 ** 3) * 10) / 10;
+    const ramTotalGb = Math.round((totalMem / 1024 ** 3) * 10) / 10;
+    return {
+        supported: true,
+        cpuPercent,
+        ramPercent,
+        ramUsedGb,
+        ramTotalGb,
+        cpuCores: os_1.default.cpus().length || 1,
+    };
+}
 function showWindowsNotification(title, body) {
     try {
         if (electron_1.Notification.isSupported()) {
@@ -839,6 +946,9 @@ function registerBaseIpc() {
             ambientVolume: nextAmbientVol,
             globalShortcut: nextShortcut,
             launchAtStartup: nextStartup,
+            showPcMonitor: typeof partial.showPcMonitor === 'boolean'
+                ? partial.showPcMonitor
+                : persisted.settings.showPcMonitor,
             position: persisted.settings.position,
         };
         if (nextShortcut !== prevShortcut) {
@@ -1045,6 +1155,89 @@ function registerBaseIpc() {
         broadcastState();
         return getSnapshot();
     });
+    // Área de transferência
+    electron_1.ipcMain.handle('clipboard:copy', async (_event, id) => {
+        const item = persisted.clipboard.find((c) => c.id === id);
+        if (item) {
+            lastObservedClipboardText = item.text;
+            try {
+                await electron_1.clipboard.writeText(item.text);
+            }
+            catch {
+                // ignora erro pontual ao escrever na área de transferência
+            }
+        }
+        return getSnapshot();
+    });
+    electron_1.ipcMain.handle('clipboard:toggle-pin', (_event, id) => {
+        const idx = persisted.clipboard.findIndex((c) => c.id === id);
+        if (idx >= 0) {
+            persisted.clipboard[idx] = {
+                ...persisted.clipboard[idx],
+                pinned: !persisted.clipboard[idx].pinned,
+            };
+            persisted.clipboard = sortAndTrimClipboard(persisted.clipboard);
+            (0, storage_cjs_1.savePersistedData)(persisted);
+            broadcastState();
+        }
+        return getSnapshot();
+    });
+    electron_1.ipcMain.handle('clipboard:delete', (_event, id) => {
+        persisted.clipboard = persisted.clipboard.filter((c) => c.id !== id);
+        (0, storage_cjs_1.savePersistedData)(persisted);
+        broadcastState();
+        return getSnapshot();
+    });
+    electron_1.ipcMain.handle('clipboard:clear', () => {
+        const hasUnpinned = persisted.clipboard.some((c) => !c.pinned);
+        persisted.clipboard = hasUnpinned ? persisted.clipboard.filter((c) => c.pinned) : [];
+        (0, storage_cjs_1.savePersistedData)(persisted);
+        broadcastState();
+        return getSnapshot();
+    });
+    // Notas rápidas
+    electron_1.ipcMain.handle('notes:save', (_event, input) => {
+        const title = typeof input.title === 'string' ? input.title.slice(0, 80).trim() : '';
+        const content = typeof input.content === 'string' ? input.content.slice(0, 20_000) : '';
+        const now = Date.now();
+        if (input.id) {
+            const idx = persisted.notes.findIndex((n) => n.id === input.id);
+            if (idx >= 0) {
+                persisted.notes[idx] = {
+                    ...persisted.notes[idx],
+                    title,
+                    content,
+                    updatedAtMs: now,
+                };
+                persisted.notes.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+                (0, storage_cjs_1.savePersistedData)(persisted);
+                broadcastState();
+                return getSnapshot();
+            }
+        }
+        if (!title && !content.trim()) {
+            return getSnapshot();
+        }
+        const nextNote = {
+            id: input.id || `note_${now}_${Math.random().toString(36).slice(2, 7)}`,
+            title,
+            content,
+            createdAtMs: now,
+            updatedAtMs: now,
+        };
+        persisted.notes = [nextNote, ...persisted.notes].slice(0, storage_cjs_1.MAX_NOTES_ITEMS);
+        (0, storage_cjs_1.savePersistedData)(persisted);
+        broadcastState();
+        return getSnapshot();
+    });
+    electron_1.ipcMain.handle('notes:delete', (_event, id) => {
+        persisted.notes = persisted.notes.filter((n) => n.id !== id);
+        (0, storage_cjs_1.savePersistedData)(persisted);
+        broadcastState();
+        return getSnapshot();
+    });
+    // Monitor leve de CPU e RAM (chamado sob demanda apenas com painel aberto)
+    electron_1.ipcMain.handle('system:get-stats', async () => readSystemStats());
 }
 const gotSingleLock = electron_1.app.requestSingleInstanceLock();
 if (!gotSingleLock) {
@@ -1077,6 +1270,7 @@ else {
         applyGlobalShortcut(persisted.settings.globalShortcut);
         applyLoginItemSetting(persisted.settings.launchAtStartup);
         startScheduler();
+        startClipboardWatcher();
         startFullscreenMonitor();
         startCursorHoverFallback();
         const handleDisplayChange = () => {
@@ -1101,6 +1295,8 @@ else {
             clearInterval(cursorWatchTimer);
         if (schedulerTimer)
             clearInterval(schedulerTimer);
+        if (clipboardTimer)
+            clearInterval(clipboardTimer);
         (0, media_cjs_1.stopMediaService)();
         (0, brightness_cjs_1.stopBrightnessService)();
         (0, volume_cjs_1.stopVolumeService)();

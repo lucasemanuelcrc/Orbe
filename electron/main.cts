@@ -1,7 +1,9 @@
+import os from 'os';
 import path from 'path';
 import {
   app,
   BrowserWindow,
+  clipboard,
   globalShortcut,
   ipcMain,
   Menu,
@@ -35,13 +37,19 @@ import {
   startVolumeService,
   stopVolumeService,
 } from './volume.cjs';
-import { loadPersistedData, savePersistedData } from './storage.cjs';
+import {
+  loadPersistedData,
+  MAX_CLIPBOARD_ITEMS,
+  MAX_NOTES_ITEMS,
+  savePersistedData,
+} from './storage.cjs';
 import {
   AlertTone,
   AmbientSoundKind,
   AppSettings,
   AppStateSnapshot,
   BrightnessState,
+  ClipboardItem,
   FocusPhase,
   IslandLayoutInfo,
   MediaState,
@@ -49,14 +57,16 @@ import {
   PersistedData,
   PositionAnchorX,
   PositionPreset,
+  QuickNoteItem,
   ReminderItem,
   ReminderRepeat,
+  SystemStats,
   VolumeState,
 } from './types.cjs';
 
-const WIN_WIDTH = 480;
-const WIN_HEIGHT = 480;
-const EXPANDED_W = 396;
+const WIN_WIDTH = 500;
+const WIN_HEIGHT = 540;
+const EXPANDED_W = 424;
 const PILL_H = 34;
 const PAD_X = 24;
 const PAD_Y = 20;
@@ -85,6 +95,9 @@ let hiddenByFullscreen = false;
 let fullscreenTimer: NodeJS.Timeout | null = null;
 let cursorWatchTimer: NodeJS.Timeout | null = null;
 let schedulerTimer: NodeJS.Timeout | null = null;
+let clipboardTimer: NodeJS.Timeout | null = null;
+let lastObservedClipboardText = '';
+let prevCpuTotals: { idle: number; total: number } | null = null;
 let fullscreenCheckBusy = false;
 let pendingFocusStartupAlert = false;
 let suppressBlurUntil = 0;
@@ -110,6 +123,7 @@ let persisted: PersistedData = {
     ambientVolume: 35,
     globalShortcut: 'Alt+Space',
     launchAtStartup: false,
+    showPcMonitor: false,
     position: {
       mode: 'preset',
       preset: 'top-center',
@@ -128,6 +142,8 @@ let persisted: PersistedData = {
     completedAtMs: null,
   },
   reminders: [],
+  clipboard: [],
+  notes: [],
 };
 
 let firingReminderId: string | null = null;
@@ -282,6 +298,8 @@ function getSnapshot(): AppStateSnapshot {
     },
     focus: { ...persisted.focus },
     reminders: persisted.reminders.map((r) => ({ ...r })),
+    clipboard: persisted.clipboard.map((c) => ({ ...c })),
+    notes: persisted.notes.map((n) => ({ ...n })),
     firingReminderId,
     focusJustFinished,
     shortcutError,
@@ -770,6 +788,112 @@ function startScheduler(): void {
   }, 1000);
 }
 
+function sortAndTrimClipboard(items: ClipboardItem[]): ClipboardItem[] {
+  const pinned = items
+    .filter((i) => i.pinned)
+    .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  const unpinned = items
+    .filter((i) => !i.pinned)
+    .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  const remainingSlots = Math.max(0, MAX_CLIPBOARD_ITEMS - pinned.length);
+  return [...pinned.slice(0, MAX_CLIPBOARD_ITEMS), ...unpinned.slice(0, remainingSlots)];
+}
+
+function startClipboardWatcher(): void {
+  if (clipboardTimer) clearInterval(clipboardTimer);
+  let clipboardPollBusy = false;
+
+  void Promise.resolve(clipboard.readText())
+    .then((initial) => {
+      lastObservedClipboardText = initial || '';
+    })
+    .catch(() => {
+      lastObservedClipboardText = '';
+    });
+
+  clipboardTimer = setInterval(async () => {
+    if (isQuitting || clipboardPollBusy) return;
+    clipboardPollBusy = true;
+    try {
+      const raw = (await clipboard.readText()) || '';
+      if (!raw.trim() || raw === lastObservedClipboardText) return;
+
+      lastObservedClipboardText = raw;
+      const text = raw.slice(0, 12_000);
+      const now = Date.now();
+      const existingIdx = persisted.clipboard.findIndex((c) => c.text === text);
+
+      if (existingIdx >= 0) {
+        persisted.clipboard[existingIdx] = {
+          ...persisted.clipboard[existingIdx],
+          updatedAtMs: now,
+        };
+      } else {
+        persisted.clipboard.unshift({
+          id: `clip_${now}_${Math.random().toString(36).slice(2, 7)}`,
+          text,
+          pinned: false,
+          createdAtMs: now,
+          updatedAtMs: now,
+        });
+      }
+
+      persisted.clipboard = sortAndTrimClipboard(persisted.clipboard);
+      savePersistedData(persisted);
+      broadcastState();
+    } catch {
+      // ignora erro pontual ao ler área de transferência
+    } finally {
+      clipboardPollBusy = false;
+    }
+  }, 750);
+}
+
+function readCpuTotals(): { idle: number; total: number } {
+  const cpus = os.cpus();
+  let idle = 0;
+  let total = 0;
+  for (const cpu of cpus) {
+    const t = cpu.times;
+    idle += t.idle;
+    total += t.user + t.nice + t.sys + t.idle + t.irq;
+  }
+  return { idle, total };
+}
+
+async function readSystemStats(): Promise<SystemStats> {
+  if (!prevCpuTotals) {
+    prevCpuTotals = readCpuTotals();
+    await new Promise((resolve) => setTimeout(resolve, 220));
+  }
+  const curr = readCpuTotals();
+  const totalDiff = curr.total - prevCpuTotals.total;
+  const idleDiff = curr.idle - prevCpuTotals.idle;
+  prevCpuTotals = curr;
+
+  const cpuPercent =
+    totalDiff > 0
+      ? Math.min(100, Math.max(0, Math.round(((totalDiff - idleDiff) / totalDiff) * 100)))
+      : 0;
+
+  const totalMem = os.totalmem();
+  const freeMem = os.freemem();
+  const usedMem = Math.max(0, totalMem - freeMem);
+  const ramPercent =
+    totalMem > 0 ? Math.min(100, Math.max(0, Math.round((usedMem / totalMem) * 100))) : 0;
+  const ramUsedGb = Math.round((usedMem / 1024 ** 3) * 10) / 10;
+  const ramTotalGb = Math.round((totalMem / 1024 ** 3) * 10) / 10;
+
+  return {
+    supported: true,
+    cpuPercent,
+    ramPercent,
+    ramUsedGb,
+    ramTotalGb,
+    cpuCores: os.cpus().length || 1,
+  };
+}
+
 function showWindowsNotification(title: string, body: string): void {
   try {
     if (Notification.isSupported()) {
@@ -986,6 +1110,10 @@ function registerBaseIpc(): void {
       ambientVolume: nextAmbientVol,
       globalShortcut: nextShortcut,
       launchAtStartup: nextStartup,
+      showPcMonitor:
+        typeof partial.showPcMonitor === 'boolean'
+          ? partial.showPcMonitor
+          : persisted.settings.showPcMonitor,
       position: persisted.settings.position,
     };
 
@@ -1234,6 +1362,101 @@ function registerBaseIpc(): void {
     broadcastState();
     return getSnapshot();
   });
+
+  // Área de transferência
+  ipcMain.handle('clipboard:copy', async (_event, id: string) => {
+    const item = persisted.clipboard.find((c) => c.id === id);
+    if (item) {
+      lastObservedClipboardText = item.text;
+      try {
+        await clipboard.writeText(item.text);
+      } catch {
+        // ignora erro pontual ao escrever na área de transferência
+      }
+    }
+    return getSnapshot();
+  });
+
+  ipcMain.handle('clipboard:toggle-pin', (_event, id: string) => {
+    const idx = persisted.clipboard.findIndex((c) => c.id === id);
+    if (idx >= 0) {
+      persisted.clipboard[idx] = {
+        ...persisted.clipboard[idx],
+        pinned: !persisted.clipboard[idx].pinned,
+      };
+      persisted.clipboard = sortAndTrimClipboard(persisted.clipboard);
+      savePersistedData(persisted);
+      broadcastState();
+    }
+    return getSnapshot();
+  });
+
+  ipcMain.handle('clipboard:delete', (_event, id: string) => {
+    persisted.clipboard = persisted.clipboard.filter((c) => c.id !== id);
+    savePersistedData(persisted);
+    broadcastState();
+    return getSnapshot();
+  });
+
+  ipcMain.handle('clipboard:clear', () => {
+    const hasUnpinned = persisted.clipboard.some((c) => !c.pinned);
+    persisted.clipboard = hasUnpinned ? persisted.clipboard.filter((c) => c.pinned) : [];
+    savePersistedData(persisted);
+    broadcastState();
+    return getSnapshot();
+  });
+
+  // Notas rápidas
+  ipcMain.handle(
+    'notes:save',
+    (_event, input: { id?: string; title: string; content: string }) => {
+      const title = typeof input.title === 'string' ? input.title.slice(0, 80).trim() : '';
+      const content = typeof input.content === 'string' ? input.content.slice(0, 20_000) : '';
+      const now = Date.now();
+
+      if (input.id) {
+        const idx = persisted.notes.findIndex((n) => n.id === input.id);
+        if (idx >= 0) {
+          persisted.notes[idx] = {
+            ...persisted.notes[idx],
+            title,
+            content,
+            updatedAtMs: now,
+          };
+          persisted.notes.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+          savePersistedData(persisted);
+          broadcastState();
+          return getSnapshot();
+        }
+      }
+
+      if (!title && !content.trim()) {
+        return getSnapshot();
+      }
+
+      const nextNote: QuickNoteItem = {
+        id: input.id || `note_${now}_${Math.random().toString(36).slice(2, 7)}`,
+        title,
+        content,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      persisted.notes = [nextNote, ...persisted.notes].slice(0, MAX_NOTES_ITEMS);
+      savePersistedData(persisted);
+      broadcastState();
+      return getSnapshot();
+    }
+  );
+
+  ipcMain.handle('notes:delete', (_event, id: string) => {
+    persisted.notes = persisted.notes.filter((n) => n.id !== id);
+    savePersistedData(persisted);
+    broadcastState();
+    return getSnapshot();
+  });
+
+  // Monitor leve de CPU e RAM (chamado sob demanda apenas com painel aberto)
+  ipcMain.handle('system:get-stats', async (): Promise<SystemStats> => readSystemStats());
 }
 
 const gotSingleLock = app.requestSingleInstanceLock();
@@ -1267,6 +1490,7 @@ if (!gotSingleLock) {
     applyGlobalShortcut(persisted.settings.globalShortcut);
     applyLoginItemSetting(persisted.settings.launchAtStartup);
     startScheduler();
+    startClipboardWatcher();
     startFullscreenMonitor();
     startCursorHoverFallback();
 
@@ -1289,6 +1513,7 @@ if (!gotSingleLock) {
     if (fullscreenTimer) clearInterval(fullscreenTimer);
     if (cursorWatchTimer) clearInterval(cursorWatchTimer);
     if (schedulerTimer) clearInterval(schedulerTimer);
+    if (clipboardTimer) clearInterval(clipboardTimer);
     stopMediaService();
     stopBrightnessService();
     stopVolumeService();

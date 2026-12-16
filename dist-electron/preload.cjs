@@ -58,6 +58,16 @@ const api = {
     reminderDelete: (id) => electron_1.ipcRenderer.invoke('reminders:delete', id),
     reminderComplete: (id) => electron_1.ipcRenderer.invoke('reminders:complete', id),
     reminderSnooze: (id, minutes) => electron_1.ipcRenderer.invoke('reminders:snooze', id, minutes),
+    // Clipboard
+    clipboardCopy: (id) => electron_1.ipcRenderer.invoke('clipboard:copy', id),
+    clipboardTogglePin: (id) => electron_1.ipcRenderer.invoke('clipboard:toggle-pin', id),
+    clipboardDelete: (id) => electron_1.ipcRenderer.invoke('clipboard:delete', id),
+    clipboardClear: () => electron_1.ipcRenderer.invoke('clipboard:clear'),
+    // Notes
+    noteSave: (input) => electron_1.ipcRenderer.invoke('notes:save', input),
+    noteDelete: (id) => electron_1.ipcRenderer.invoke('notes:delete', id),
+    // System Monitor
+    getSystemStats: () => electron_1.ipcRenderer.invoke('system:get-stats'),
     // App
     quitApp: () => electron_1.ipcRenderer.send('app:quit'),
 };

@@ -1,4 +1,4 @@
-export type PanelTab = 'media' | 'focus' | 'reminders' | 'settings';
+export type PanelTab = 'media' | 'focus' | 'reminders' | 'clipboard' | 'notes' | 'settings';
 
 export type ReminderRepeat = 'none' | 'daily' | 'weekdays';
 
@@ -49,6 +49,7 @@ export interface AppSettings {
   ambientVolume: number;
   globalShortcut: string;
   launchAtStartup: boolean;
+  showPcMonitor: boolean;
   position: IslandPositionConfig;
 }
 
@@ -102,10 +103,37 @@ export interface VolumeState {
   reason?: string;
 }
 
+export interface ClipboardItem {
+  id: string;
+  text: string;
+  pinned: boolean;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface QuickNoteItem {
+  id: string;
+  title: string;
+  content: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface SystemStats {
+  supported: boolean;
+  cpuPercent: number;
+  ramPercent: number;
+  ramUsedGb: number;
+  ramTotalGb: number;
+  cpuCores: number;
+}
+
 export interface AppStateSnapshot {
   settings: AppSettings;
   focus: FocusState;
   reminders: ReminderItem[];
+  clipboard: ClipboardItem[];
+  notes: QuickNoteItem[];
   firingReminderId: string | null;
   focusJustFinished: boolean;
   shortcutError: string | null;
@@ -165,6 +193,19 @@ export interface IlhinhaAPI {
   reminderDelete: (id: string) => Promise<AppStateSnapshot>;
   reminderComplete: (id: string) => Promise<AppStateSnapshot>;
   reminderSnooze: (id: string, minutes?: number) => Promise<AppStateSnapshot>;
+
+  // Clipboard
+  clipboardCopy: (id: string) => Promise<AppStateSnapshot>;
+  clipboardTogglePin: (id: string) => Promise<AppStateSnapshot>;
+  clipboardDelete: (id: string) => Promise<AppStateSnapshot>;
+  clipboardClear: () => Promise<AppStateSnapshot>;
+
+  // Notes
+  noteSave: (input: { id?: string; title: string; content: string }) => Promise<AppStateSnapshot>;
+  noteDelete: (id: string) => Promise<AppStateSnapshot>;
+
+  // System Monitor
+  getSystemStats: () => Promise<SystemStats>;
 
   // App
   quitApp: () => void;

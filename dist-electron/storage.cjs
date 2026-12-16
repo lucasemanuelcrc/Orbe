@@ -3,6 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.MAX_NOTES_ITEMS = exports.MAX_CLIPBOARD_ITEMS = void 0;
 exports.createDefaultData = createDefaultData;
 exports.loadPersistedData = loadPersistedData;
 exports.savePersistedData = savePersistedData;
@@ -39,6 +40,7 @@ const DEFAULT_SETTINGS = {
     ambientVolume: 35,
     globalShortcut: 'Alt+Space',
     launchAtStartup: false,
+    showPcMonitor: false,
     position: { ...DEFAULT_POSITION },
 };
 const DEFAULT_FOCUS = {
@@ -64,6 +66,8 @@ function createDefaultData() {
         },
         focus: { ...DEFAULT_FOCUS },
         reminders: [],
+        clipboard: [],
+        notes: [],
     };
 }
 function anchorFromPreset(preset) {
@@ -116,6 +120,41 @@ function sanitizeReminder(raw) {
         snoozedUntilMs: typeof r.snoozedUntilMs === 'number' ? r.snoozedUntilMs : null,
         overdue: Boolean(r.overdue),
         createdAtMs: typeof r.createdAtMs === 'number' ? r.createdAtMs : Date.now(),
+    };
+}
+exports.MAX_CLIPBOARD_ITEMS = 25;
+exports.MAX_NOTES_ITEMS = 50;
+function sanitizeClipboardItem(raw) {
+    if (!raw || typeof raw !== 'object')
+        return null;
+    const c = raw;
+    if (typeof c.id !== 'string' || typeof c.text !== 'string')
+        return null;
+    const text = c.text.slice(0, 12_000);
+    if (!text.trim())
+        return null;
+    const now = Date.now();
+    return {
+        id: c.id,
+        text,
+        pinned: Boolean(c.pinned),
+        createdAtMs: typeof c.createdAtMs === 'number' ? c.createdAtMs : now,
+        updatedAtMs: typeof c.updatedAtMs === 'number' ? c.updatedAtMs : now,
+    };
+}
+function sanitizeNoteItem(raw) {
+    if (!raw || typeof raw !== 'object')
+        return null;
+    const n = raw;
+    if (typeof n.id !== 'string' || typeof n.content !== 'string')
+        return null;
+    const now = Date.now();
+    return {
+        id: n.id,
+        title: typeof n.title === 'string' ? n.title.slice(0, 80) : '',
+        content: n.content.slice(0, 20_000),
+        createdAtMs: typeof n.createdAtMs === 'number' ? n.createdAtMs : now,
+        updatedAtMs: typeof n.updatedAtMs === 'number' ? n.updatedAtMs : now,
     };
 }
 function loadPersistedData() {
@@ -187,6 +226,9 @@ function loadPersistedData() {
             launchAtStartup: typeof parsed.settings?.launchAtStartup === 'boolean'
                 ? parsed.settings.launchAtStartup
                 : DEFAULT_SETTINGS.launchAtStartup,
+            showPcMonitor: typeof parsed.settings?.showPcMonitor === 'boolean'
+                ? parsed.settings.showPcMonitor
+                : DEFAULT_SETTINGS.showPcMonitor,
             position: sanitizePosition(parsed.settings?.position),
         };
         const rawFocus = parsed.focus;
@@ -218,7 +260,19 @@ function loadPersistedData() {
         const reminders = Array.isArray(parsed.reminders)
             ? parsed.reminders.map(sanitizeReminder).filter((x) => x !== null)
             : [];
-        const result = { settings, focus, reminders };
+        const clipboard = Array.isArray(parsed.clipboard)
+            ? parsed.clipboard
+                .map(sanitizeClipboardItem)
+                .filter((x) => x !== null)
+                .slice(0, exports.MAX_CLIPBOARD_ITEMS)
+            : [];
+        const notes = Array.isArray(parsed.notes)
+            ? parsed.notes
+                .map(sanitizeNoteItem)
+                .filter((x) => x !== null)
+                .slice(0, exports.MAX_NOTES_ITEMS)
+            : [];
+        const result = { settings, focus, reminders, clipboard, notes };
         if (sourcePath === legacyPath) {
             savePersistedData(result);
         }

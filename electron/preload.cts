@@ -67,6 +67,20 @@ const api = {
   reminderSnooze: (id: string, minutes?: number) =>
     ipcRenderer.invoke('reminders:snooze', id, minutes),
 
+  // Clipboard
+  clipboardCopy: (id: string) => ipcRenderer.invoke('clipboard:copy', id),
+  clipboardTogglePin: (id: string) => ipcRenderer.invoke('clipboard:toggle-pin', id),
+  clipboardDelete: (id: string) => ipcRenderer.invoke('clipboard:delete', id),
+  clipboardClear: () => ipcRenderer.invoke('clipboard:clear'),
+
+  // Notes
+  noteSave: (input: { id?: string; title: string; content: string }) =>
+    ipcRenderer.invoke('notes:save', input),
+  noteDelete: (id: string) => ipcRenderer.invoke('notes:delete', id),
+
+  // System Monitor
+  getSystemStats: () => ipcRenderer.invoke('system:get-stats'),
+
   // App
   quitApp: () => ipcRenderer.send('app:quit'),
 };

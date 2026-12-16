@@ -5,10 +5,12 @@ import {
   AlertTone,
   AmbientSoundKind,
   AppSettings,
+  ClipboardItem,
   FocusState,
   IslandPositionConfig,
   PersistedData,
   PositionPreset,
+  QuickNoteItem,
   ReminderItem,
 } from './types.cjs';
 
@@ -45,6 +47,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   ambientVolume: 35,
   globalShortcut: 'Alt+Space',
   launchAtStartup: false,
+  showPcMonitor: false,
   position: { ...DEFAULT_POSITION },
 };
 
@@ -74,6 +77,8 @@ export function createDefaultData(): PersistedData {
     },
     focus: { ...DEFAULT_FOCUS },
     reminders: [],
+    clipboard: [],
+    notes: [],
   };
 }
 
@@ -129,6 +134,39 @@ function sanitizeReminder(raw: unknown): ReminderItem | null {
     snoozedUntilMs: typeof r.snoozedUntilMs === 'number' ? r.snoozedUntilMs : null,
     overdue: Boolean(r.overdue),
     createdAtMs: typeof r.createdAtMs === 'number' ? r.createdAtMs : Date.now(),
+  };
+}
+
+export const MAX_CLIPBOARD_ITEMS = 25;
+export const MAX_NOTES_ITEMS = 50;
+
+function sanitizeClipboardItem(raw: unknown): ClipboardItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const c = raw as Record<string, unknown>;
+  if (typeof c.id !== 'string' || typeof c.text !== 'string') return null;
+  const text = c.text.slice(0, 12_000);
+  if (!text.trim()) return null;
+  const now = Date.now();
+  return {
+    id: c.id,
+    text,
+    pinned: Boolean(c.pinned),
+    createdAtMs: typeof c.createdAtMs === 'number' ? c.createdAtMs : now,
+    updatedAtMs: typeof c.updatedAtMs === 'number' ? c.updatedAtMs : now,
+  };
+}
+
+function sanitizeNoteItem(raw: unknown): QuickNoteItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const n = raw as Record<string, unknown>;
+  if (typeof n.id !== 'string' || typeof n.content !== 'string') return null;
+  const now = Date.now();
+  return {
+    id: n.id,
+    title: typeof n.title === 'string' ? n.title.slice(0, 80) : '',
+    content: n.content.slice(0, 20_000),
+    createdAtMs: typeof n.createdAtMs === 'number' ? n.createdAtMs : now,
+    updatedAtMs: typeof n.updatedAtMs === 'number' ? n.updatedAtMs : now,
   };
 }
 
@@ -221,6 +259,10 @@ export function loadPersistedData(): PersistedData {
         typeof parsed.settings?.launchAtStartup === 'boolean'
           ? parsed.settings.launchAtStartup
           : DEFAULT_SETTINGS.launchAtStartup,
+      showPcMonitor:
+        typeof parsed.settings?.showPcMonitor === 'boolean'
+          ? parsed.settings.showPcMonitor
+          : DEFAULT_SETTINGS.showPcMonitor,
       position: sanitizePosition(parsed.settings?.position),
     };
 
@@ -261,7 +303,21 @@ export function loadPersistedData(): PersistedData {
       ? parsed.reminders.map(sanitizeReminder).filter((x): x is ReminderItem => x !== null)
       : [];
 
-    const result = { settings, focus, reminders };
+    const clipboard = Array.isArray(parsed.clipboard)
+      ? parsed.clipboard
+          .map(sanitizeClipboardItem)
+          .filter((x): x is ClipboardItem => x !== null)
+          .slice(0, MAX_CLIPBOARD_ITEMS)
+      : [];
+
+    const notes = Array.isArray(parsed.notes)
+      ? parsed.notes
+          .map(sanitizeNoteItem)
+          .filter((x): x is QuickNoteItem => x !== null)
+          .slice(0, MAX_NOTES_ITEMS)
+      : [];
+
+    const result: PersistedData = { settings, focus, reminders, clipboard, notes };
     if (sourcePath === legacyPath) {
       savePersistedData(result);
     }

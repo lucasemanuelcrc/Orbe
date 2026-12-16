@@ -2,13 +2,17 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Bell,
   Check,
+  ClipboardCopy,
   Clock,
   Coffee,
+  Cpu,
   Disc3,
   Keyboard,
+  MemoryStick,
   Move,
   Pause,
   Pencil,
+  Pin,
   Play,
   Plus,
   Power,
@@ -17,6 +21,7 @@ import {
   Settings,
   SkipBack,
   SkipForward,
+  StickyNote,
   Sun,
   Trash2,
   Volume1,
@@ -43,6 +48,7 @@ import {
   PositionPreset,
   ReminderItem,
   ReminderRepeat,
+  SystemStats,
   VolumeState,
 } from './types/ilhinha';
 
@@ -210,7 +216,7 @@ export default function App() {
   const [pillWidth, setPillWidth] = useState(80);
   const [panelHeight, setPanelHeight] = useState(210);
   const [activeTab, setActiveTab] = useState<PanelTab>('media');
-  const lastMainTabRef = useRef<'media' | 'focus' | 'reminders'>('media');
+  const lastMainTabRef = useRef<'media' | 'focus' | 'reminders' | 'clipboard' | 'notes'>('media');
   const [isEditingInput, setIsEditingInput] = useState(false);
 
   const [appState, setAppState] = useState<AppStateSnapshot | null>(null);
@@ -264,6 +270,31 @@ export default function App() {
   const [remDate, setRemDate] = useState(() => getTodayISO());
   const [remTime, setRemTime] = useState(() => getDefaultTimeHHMM());
   const [remRepeat, setRemRepeat] = useState<ReminderRepeat>('none');
+
+  // Monitor leve de CPU e RAM (só consulta quando o painel está aberto na aba Mídia)
+  const [systemStats, setSystemStats] = useState<SystemStats | null>(null);
+
+  // Área de transferência
+  const [copiedClipId, setCopiedClipId] = useState<string | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  // Notas rápidas com salvamento automático
+  const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
+  const [noteTitleDraft, setNoteTitleDraft] = useState('');
+  const [noteContentDraft, setNoteContentDraft] = useState('');
+  const [noteSaveStatus, setNoteSaveStatus] = useState<'saved' | 'saving'>('saved');
+  const noteSaveTimerRef = useRef<number | null>(null);
+  const pendingNoteDraftRef = useRef<{
+    id: string;
+    title: string;
+    content: string;
+    dirty: boolean;
+  }>({
+    id: `note_${Date.now()}_init`,
+    title: '',
+    content: '',
+    dirty: false,
+  });
 
   useEffect(() => {
     if (appState?.settings.focusDefaultMinutes) {
@@ -462,6 +493,8 @@ export default function App() {
     bridge.getMedia().then((m) => {
       if (mounted) setMedia(m);
     });
+    refreshBrightness();
+    refreshVolume();
 
     const unsubState = bridge.onStateChange((next) => {
       setAppState(next);
@@ -499,32 +532,179 @@ export default function App() {
       unsubMedia();
       unsubCmd();
     };
-  }, [bridge]);
+  }, [bridge, refreshBrightness, refreshVolume]);
 
-  // Medição contínua da largura da pílula e da altura do painel para morphing sem cortes
+  const measureSizes = useCallback(() => {
+    const pillEl = pillMeasureRef.current;
+    const panelEl = panelMeasureRef.current;
+    if (pillEl) {
+      const w = Math.ceil(pillEl.offsetWidth) + 28;
+      setPillWidth(Math.min(196, Math.max(76, w)));
+    }
+    if (panelEl) {
+      const h = Math.ceil(Math.max(panelEl.offsetHeight, panelEl.scrollHeight)) + 2;
+      if (h > 42) {
+        setPanelHeight(h);
+      }
+    }
+  }, []);
+
+  // Medição contínua da largura da pílula e da altura real (sem escala) do painel para morphing sem cortes
   useEffect(() => {
     const pillEl = pillMeasureRef.current;
     const panelEl = panelMeasureRef.current;
 
-    const updateSizes = () => {
-      if (pillEl) {
-        const w = Math.ceil(pillEl.getBoundingClientRect().width) + 28;
-        setPillWidth(Math.min(196, Math.max(76, w)));
-      }
-      if (panelEl) {
-        const h = Math.ceil(panelEl.getBoundingClientRect().height);
-        if (h > 40) {
-          setPanelHeight(h);
-        }
-      }
-    };
-
-    updateSizes();
-    const ro = new ResizeObserver(updateSizes);
+    measureSizes();
+    const ro = new ResizeObserver(measureSizes);
     if (pillEl) ro.observe(pillEl);
     if (panelEl) ro.observe(panelEl);
-    return () => ro.disconnect();
-  }, []);
+
+    let cancelled = false;
+    if (typeof document !== 'undefined' && 'fonts' in document) {
+      document.fonts.ready.then(() => {
+        if (!cancelled) measureSizes();
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      ro.disconnect();
+    };
+  }, [measureSizes]);
+
+  const showPcMonitor = appState?.settings.showPcMonitor === true;
+
+  // Atualiza CPU e RAM apenas enquanto o monitor estiver ativado e o painel aberto na aba Mídia
+  useEffect(() => {
+    if (!showPcMonitor || !expanded || activeTab !== 'media') {
+      return;
+    }
+
+    let cancelled = false;
+    let inFlight = false;
+
+    const pollStats = () => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
+      bridge
+        .getSystemStats()
+        .then((stats) => {
+          if (!cancelled) {
+            setSystemStats(stats);
+          }
+        })
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+
+    pollStats();
+    const timer = window.setInterval(pollStats, 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeTab, bridge, expanded, showPcMonitor]);
+
+  // Sincroniza nota selecionada quando o estado salvo carrega sem sobrescrever edição ativa
+  useEffect(() => {
+    const notes = appState?.notes ?? [];
+    if (pendingNoteDraftRef.current.dirty) return;
+
+    if (activeNoteId) {
+      const found = notes.find((n) => n.id === activeNoteId);
+      if (found) {
+        if (found.title !== noteTitleDraft || found.content !== noteContentDraft) {
+          setNoteTitleDraft(found.title);
+          setNoteContentDraft(found.content);
+          pendingNoteDraftRef.current = {
+            id: found.id,
+            title: found.title,
+            content: found.content,
+            dirty: false,
+          };
+        }
+        return;
+      }
+    }
+
+    if (notes.length > 0 && activeNoteId === null && !noteTitleDraft && !noteContentDraft) {
+      const first = notes[0];
+      setActiveNoteId(first.id);
+      setNoteTitleDraft(first.title);
+      setNoteContentDraft(first.content);
+      pendingNoteDraftRef.current = {
+        id: first.id,
+        title: first.title,
+        content: first.content,
+        dirty: false,
+      };
+    }
+  }, [activeNoteId, appState?.notes, noteContentDraft, noteTitleDraft]);
+
+  const flushPendingNoteSave = useCallback(async () => {
+    if (noteSaveTimerRef.current !== null) {
+      window.clearTimeout(noteSaveTimerRef.current);
+      noteSaveTimerRef.current = null;
+    }
+    const pending = pendingNoteDraftRef.current;
+    if (!pending.dirty) return;
+    pending.dirty = false;
+    if (!pending.title.trim() && !pending.content.trim()) {
+      setNoteSaveStatus('saved');
+      return;
+    }
+    const savedId = pending.id;
+    await bridge.noteSave({
+      id: savedId,
+      title: pending.title,
+      content: pending.content,
+    });
+    setActiveNoteId((prev) => prev || savedId);
+    setNoteSaveStatus('saved');
+  }, [bridge]);
+
+  useEffect(() => {
+    if (!expanded || activeTab !== 'notes') {
+      void flushPendingNoteSave();
+    }
+  }, [activeTab, expanded, flushPendingNoteSave]);
+
+  useEffect(() => {
+    const onUnload = () => {
+      void flushPendingNoteSave();
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onUnload);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      if (noteSaveTimerRef.current !== null) {
+        window.clearTimeout(noteSaveTimerRef.current);
+      }
+    };
+  }, [flushPendingNoteSave]);
+
+  // Reforça a medição ao expandir, trocar de aba ou concluir carregamento de hardware
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(measureSizes);
+    return () => window.cancelAnimationFrame(raf);
+  }, [
+    measureSizes,
+    expanded,
+    activeTab,
+    brightness.loading,
+    brightness.supported,
+    volume.loading,
+    volume.supported,
+    showPcMonitor,
+    systemStats?.supported,
+    appState?.clipboard.length,
+    appState?.notes.length,
+    appState?.firingReminderId,
+    appState?.focusJustFinished,
+  ]);
 
   // Informa a largura atual da pílula ao processo principal para ajustar hit-testing e alinhamento
   useEffect(() => {
@@ -828,6 +1008,7 @@ export default function App() {
     ambientVolume: 35,
     globalShortcut: 'Alt+Space',
     launchAtStartup: false,
+    showPcMonitor: false,
     position: {
       mode: 'preset' as const,
       preset: 'top-center' as const,
@@ -928,6 +1109,108 @@ export default function App() {
     setShowReminderForm(false);
     setEditingReminderId(null);
     setIsEditingInput(false);
+  };
+
+  const handleCopyHistoryItem = async (id: string) => {
+    await bridge.clipboardCopy(id);
+    setCopiedClipId(id);
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+    }
+    copiedTimerRef.current = window.setTimeout(() => {
+      setCopiedClipId(null);
+    }, 1400);
+  };
+
+  const scheduleNoteAutoSave = (nextId: string, nextTitle: string, nextContent: string) => {
+    pendingNoteDraftRef.current = {
+      id: nextId,
+      title: nextTitle,
+      content: nextContent,
+      dirty: true,
+    };
+    setNoteSaveStatus('saving');
+    if (noteSaveTimerRef.current !== null) {
+      window.clearTimeout(noteSaveTimerRef.current);
+    }
+    noteSaveTimerRef.current = window.setTimeout(() => {
+      noteSaveTimerRef.current = null;
+      void flushPendingNoteSave();
+    }, 350);
+  };
+
+  const handleSelectNote = async (noteId: string) => {
+    await flushPendingNoteSave();
+    const target = (appState?.notes ?? []).find((n) => n.id === noteId);
+    if (!target) return;
+    setActiveNoteId(target.id);
+    setNoteTitleDraft(target.title);
+    setNoteContentDraft(target.content);
+    setNoteSaveStatus('saved');
+    pendingNoteDraftRef.current = {
+      id: target.id,
+      title: target.title,
+      content: target.content,
+      dirty: false,
+    };
+  };
+
+  const handleCreateNewNote = async () => {
+    await flushPendingNoteSave();
+    const newId = `note_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    setActiveNoteId(null);
+    setNoteTitleDraft('');
+    setNoteContentDraft('');
+    setNoteSaveStatus('saved');
+    pendingNoteDraftRef.current = {
+      id: newId,
+      title: '',
+      content: '',
+      dirty: false,
+    };
+  };
+
+  const handleDeleteActiveNote = async () => {
+    if (noteSaveTimerRef.current !== null) {
+      window.clearTimeout(noteSaveTimerRef.current);
+      noteSaveTimerRef.current = null;
+    }
+    pendingNoteDraftRef.current.dirty = false;
+    if (activeNoteId) {
+      const updated = await bridge.noteDelete(activeNoteId);
+      const next = updated.notes[0] ?? null;
+      if (next) {
+        setActiveNoteId(next.id);
+        setNoteTitleDraft(next.title);
+        setNoteContentDraft(next.content);
+        pendingNoteDraftRef.current = {
+          id: next.id,
+          title: next.title,
+          content: next.content,
+          dirty: false,
+        };
+      } else {
+        setActiveNoteId(null);
+        setNoteTitleDraft('');
+        setNoteContentDraft('');
+        pendingNoteDraftRef.current = {
+          id: `note_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          title: '',
+          content: '',
+          dirty: false,
+        };
+      }
+    } else {
+      setNoteTitleDraft('');
+      setNoteContentDraft('');
+      pendingNoteDraftRef.current = {
+        id: `note_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        title: '',
+        content: '',
+        dirty: false,
+      };
+    }
+    setNoteSaveStatus('saved');
   };
 
   // Prioridade na pílula fechada: Modo arrastar > Lembrete disparando > tempo do foco > título da música > olhos orgânicos esmeralda
@@ -1062,7 +1345,7 @@ export default function App() {
         onClick={!expanded ? handlePillClick : undefined}
         onPointerDown={!expanded && isMoveMode ? (e) => startWindowDrag(e, true) : undefined}
         style={{
-          width: expanded ? 396 : pillWidth,
+          width: expanded ? 424 : pillWidth,
           height: expanded ? panelHeight : 34,
           borderRadius: expanded ? 28 : 17,
           transformOrigin: anchorOrigin,
@@ -1121,7 +1404,7 @@ export default function App() {
               ? 'opacity 210ms ease 75ms, transform 270ms cubic-bezier(0.32, 1.22, 0.62, 1) 50ms, filter 210ms ease 65ms'
               : 'opacity 110ms ease, transform 160ms cubic-bezier(0.4, 0, 1, 1), filter 110ms ease',
           }}
-          className={`absolute ${panelVerticalClass} ${panelHorizontalClass} w-[396px] p-4 ${
+          className={`absolute ${panelVerticalClass} ${panelHorizontalClass} w-[424px] p-4 ${
             expanded ? 'pointer-events-auto' : 'pointer-events-none'
           }`}
         >
@@ -1136,12 +1419,14 @@ export default function App() {
                   </span>
                 </div>
               ) : (
-                <div className="flex items-center gap-1 bg-[#0B1410]/90 border border-emerald-300/12 p-1 rounded-full">
+                <div className="flex items-center gap-0.5 bg-[#0B1410]/90 border border-emerald-300/12 p-1 rounded-full">
                   {(
                     [
                       { id: 'media', label: 'Mídia' },
                       { id: 'focus', label: 'Foco' },
                       { id: 'reminders', label: 'Lembretes' },
+                      { id: 'clipboard', label: 'Copiados' },
+                      { id: 'notes', label: 'Notas' },
                     ] as const
                   ).map((tab) => (
                     <button
@@ -1151,7 +1436,7 @@ export default function App() {
                         lastMainTabRef.current = tab.id;
                         setActiveTab(tab.id);
                       }}
-                      className={`px-3 py-1 rounded-full text-xs transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-full text-[11px] transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                         activeTab === tab.id
                           ? 'bg-emerald-400 text-[#03170F] font-semibold shadow-[0_2px_10px_rgba(52,211,153,0.28)]'
                           : 'font-medium text-[#96AFA2] hover:text-[#ECFDF5]'
@@ -1374,6 +1659,63 @@ export default function App() {
                     <p className="text-[11px] text-[#8CA397] leading-snug">
                       {volume.reason || 'Dispositivo de áudio indisponível.'}
                     </p>
+                  </div>
+                ) : null}
+
+                {/* Monitor leve do PC (opcional, oculto por padrão; ativo apenas quando o painel está aberto) */}
+                {settings.showPcMonitor && systemStats?.supported ? (
+                  <div className="px-3.5 py-2.5 rounded-[18px] bg-[#101C16]/75 border border-emerald-300/10 grid grid-cols-2 gap-3">
+                    <div className="flex flex-col gap-1.5 min-w-0">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="flex items-center gap-1.5 text-[11px] font-medium text-[#D5E7DD]">
+                          <Cpu className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          CPU
+                        </span>
+                        <span className="font-display text-xs font-semibold tabular-nums text-emerald-300">
+                          {systemStats.cpuPercent}%
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-emerald-950/80 border border-emerald-300/10 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-emerald-300 transition-[width] duration-300"
+                          style={{ width: `${systemStats.cpuPercent}%` }}
+                        />
+                      </div>
+                      <span className="text-[10px] text-[#849C90] tabular-nums">
+                        {systemStats.cpuCores} núcleos lógicos
+                      </span>
+                    </div>
+
+                    <div className="flex flex-col gap-1.5 min-w-0 pl-3 border-l border-emerald-300/10">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="flex items-center gap-1.5 text-[11px] font-medium text-[#D5E7DD]">
+                          <MemoryStick className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          RAM
+                        </span>
+                        <span className="font-display text-xs font-semibold tabular-nums text-emerald-300">
+                          {systemStats.ramPercent}%
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-emerald-950/80 border border-emerald-300/10 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-teal-400 to-emerald-300 transition-[width] duration-300"
+                          style={{ width: `${systemStats.ramPercent}%` }}
+                        />
+                      </div>
+                      <span className="text-[10px] text-[#849C90] tabular-nums truncate">
+                        {systemStats.ramUsedGb.toFixed(1)} / {systemStats.ramTotalGb.toFixed(1)} GB
+                      </span>
+                    </div>
+                  </div>
+                ) : settings.showPcMonitor && systemStats ? (
+                  <div className="px-3.5 py-2 rounded-[18px] bg-[#0F1914]/70 border border-emerald-300/8 flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-[11px] text-[#8CA397]">
+                      <Cpu className="w-3.5 h-3.5 text-emerald-400/55 shrink-0" />
+                      Monitor de CPU e RAM ativo no app desktop.
+                    </span>
+                    <span className="text-[10px] text-[#789184] tabular-nums shrink-0">
+                      {systemStats.cpuCores} núcleos
+                    </span>
                   </div>
                 ) : null}
               </div>
@@ -1893,6 +2235,222 @@ export default function App() {
               </div>
             )}
 
+            {/* Seção Área de Transferência */}
+            {activeTab === 'clipboard' && (
+              <div className="flex flex-col gap-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs text-[#8FA69A] tabular-nums">
+                    <ClipboardCopy className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>
+                      {(appState?.clipboard.length || 0)} / 25 itens
+                      {appState?.clipboard.some((c) => c.pinned)
+                        ? ` · ${appState.clipboard.filter((c) => c.pinned).length} fixados`
+                        : ''}
+                    </span>
+                  </div>
+                  {(appState?.clipboard.length || 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void bridge.clipboardClear()}
+                      className="px-2.5 py-1 rounded-full bg-white/[0.06] border border-emerald-300/12 hover:bg-red-500/18 hover:border-red-400/30 text-[11px] text-[#CBE0D5] hover:text-red-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      {appState?.clipboard.some((c) => c.pinned) &&
+                      appState?.clipboard.some((c) => !c.pinned)
+                        ? 'Limpar soltos'
+                        : 'Limpar tudo'}
+                    </button>
+                  )}
+                </div>
+
+                <div className="max-h-[214px] overflow-y-auto ilhinha-scroll flex flex-col gap-1.5 pr-0.5">
+                  {(!appState?.clipboard || appState.clipboard.length === 0) && (
+                    <div className="py-6 px-3 text-center text-xs text-[#7E968A] leading-relaxed">
+                      Copie qualquer texto (Ctrl+C) para guardar aqui automaticamente.
+                    </div>
+                  )}
+
+                  {(appState?.clipboard ?? []).map((item) => {
+                    const isCopied = copiedClipId === item.id;
+                    const timeLabel = new Date(item.updatedAtMs).toLocaleTimeString('pt-BR', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    });
+                    return (
+                      <div
+                        key={item.id}
+                        className={`px-3 py-2 rounded-[14px] border flex items-start justify-between gap-2 transition-colors ${
+                          item.pinned
+                            ? 'bg-emerald-500/[0.08] border-emerald-400/25'
+                            : 'bg-[#101C16]/80 border-emerald-300/[0.08] hover:border-emerald-300/20'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyHistoryItem(item.id)}
+                          title="Clique para copiar novamente"
+                          className="flex-1 min-w-0 text-left cursor-pointer group"
+                        >
+                          <div className="text-xs text-[#EFFAF4] group-hover:text-emerald-200 line-clamp-2 break-words leading-snug transition-colors">
+                            {item.text}
+                          </div>
+                          <div className="text-[10px] text-[#849C90] tabular-nums flex items-center gap-1.5 mt-1">
+                            <span>{timeLabel}</span>
+                            {item.pinned && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-amber-300/90 font-medium">Fixado</span>
+                              </>
+                            )}
+                            {isCopied && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-emerald-300 font-medium flex items-center gap-0.5">
+                                  <Check className="w-3 h-3" />
+                                  Copiado
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </button>
+
+                        <div className="flex items-center gap-1 shrink-0 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => void bridge.clipboardTogglePin(item.id)}
+                            title={item.pinned ? 'Desafixar' : 'Fixar item'}
+                            aria-label={item.pinned ? 'Desafixar' : 'Fixar item'}
+                            className={`w-6 h-6 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                              item.pinned
+                                ? 'text-amber-300 bg-amber-400/15 hover:bg-amber-400/25'
+                                : 'text-[#8FA69A] hover:text-amber-200 hover:bg-emerald-400/10'
+                            }`}
+                          >
+                            <Pin className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void bridge.clipboardDelete(item.id)}
+                            title="Apagar item"
+                            aria-label="Apagar item"
+                            className="w-6 h-6 rounded-full flex items-center justify-center text-[#8FA69A] hover:text-red-300 hover:bg-red-400/12 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Seção Notas Rápidas */}
+            {activeTab === 'notes' && (
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs text-[#8FA69A] tabular-nums">
+                    <StickyNote className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>
+                      {(appState?.notes.length || 0)} {(appState?.notes.length || 0) === 1 ? 'nota' : 'notas'}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className={noteSaveStatus === 'saving' ? 'text-amber-200/85' : 'text-emerald-300/85'}>
+                      {noteSaveStatus === 'saving' ? 'Salvando...' : 'Salvo'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {(activeNoteId || noteTitleDraft || noteContentDraft) && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteActiveNote()}
+                        title="Apagar esta nota"
+                        aria-label="Apagar esta nota"
+                        className="w-7 h-7 rounded-full bg-white/[0.05] border border-emerald-300/10 flex items-center justify-center text-[#8FA69A] hover:text-red-300 hover:bg-red-500/15 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleCreateNewNote()}
+                      className="px-2.5 py-1 rounded-full bg-emerald-400 text-[#03170F] hover:bg-emerald-300 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors shadow-[0_2px_10px_rgba(16,185,129,0.22)] whitespace-nowrap"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Nova nota
+                    </button>
+                  </div>
+                </div>
+
+                {(appState?.notes.length || 0) > 0 && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto ilhinha-scroll pb-0.5">
+                    {(appState?.notes ?? []).map((n) => {
+                      const isCurrent = activeNoteId === n.id;
+                      const label =
+                        n.title.trim() ||
+                        n.content.trim().split(/\r?\n/)[0]?.slice(0, 18) ||
+                        'Sem título';
+                      return (
+                        <button
+                          key={n.id}
+                          type="button"
+                          onClick={() => void handleSelectNote(n.id)}
+                          className={`px-2.5 py-1 rounded-full text-[11px] max-w-[120px] truncate transition-colors cursor-pointer shrink-0 ${
+                            isCurrent
+                              ? 'bg-emerald-400/20 text-emerald-200 border border-emerald-400/40 font-medium'
+                              : 'bg-[#0B1410] text-[#8FA69A] border border-emerald-300/10 hover:text-white'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="flex flex-col gap-1.5 p-2.5 rounded-[16px] bg-[#101C16]/85 border border-emerald-300/12">
+                  <input
+                    type="text"
+                    value={noteTitleDraft}
+                    maxLength={80}
+                    onFocus={() => setIsEditingInput(true)}
+                    onBlur={() => {
+                      setIsEditingInput(false);
+                      void flushPendingNoteSave();
+                    }}
+                    onChange={(e) => {
+                      const nextTitle = e.target.value;
+                      const targetId = activeNoteId || pendingNoteDraftRef.current.id;
+                      setNoteTitleDraft(nextTitle);
+                      scheduleNoteAutoSave(targetId, nextTitle, noteContentDraft);
+                    }}
+                    placeholder="Título (opcional)"
+                    aria-label="Título da nota"
+                    className="w-full px-2 py-1 rounded-[10px] bg-[#070D0A]/80 border border-emerald-300/10 text-xs font-medium text-[#F2FAF6] placeholder:text-[#71897D] focus:outline-none focus:border-emerald-400/55"
+                  />
+                  <textarea
+                    rows={5}
+                    value={noteContentDraft}
+                    maxLength={20000}
+                    onFocus={() => setIsEditingInput(true)}
+                    onBlur={() => {
+                      setIsEditingInput(false);
+                      void flushPendingNoteSave();
+                    }}
+                    onChange={(e) => {
+                      const nextContent = e.target.value;
+                      const targetId = activeNoteId || pendingNoteDraftRef.current.id;
+                      setNoteContentDraft(nextContent);
+                      scheduleNoteAutoSave(targetId, noteTitleDraft, nextContent);
+                    }}
+                    placeholder="Escreva uma anotação rápida..."
+                    aria-label="Conteúdo da nota rápida"
+                    className="w-full px-2 py-1.5 rounded-[10px] bg-[#070D0A]/80 border border-emerald-300/10 text-xs text-[#E8F5EE] placeholder:text-[#71897D] leading-relaxed resize-none ilhinha-scroll focus:outline-none focus:border-emerald-400/55"
+                  />
+                </div>
+              </div>
+            )}
+
             {/* Seção Configurações */}
             {activeTab === 'settings' && (
               <div className="max-h-[372px] overflow-y-auto ilhinha-scroll pr-0.5 flex flex-col gap-2 text-xs">
@@ -1927,6 +2485,18 @@ export default function App() {
                     checked={settings.launchAtStartup}
                     onChange={(e) =>
                       bridge.updateSettings({ launchAtStartup: e.target.checked })
+                    }
+                    className="accent-emerald-400 w-3.5 h-3.5"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between px-3 py-1.5 rounded-[14px] bg-[#101C16]/75 border border-emerald-300/[0.07] cursor-pointer">
+                  <span className="text-[#D8EAE0]">Mostrar monitor do PC (CPU e RAM)</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.showPcMonitor}
+                    onChange={(e) =>
+                      bridge.updateSettings({ showPcMonitor: e.target.checked })
                     }
                     className="accent-emerald-400 w-3.5 h-3.5"
                   />

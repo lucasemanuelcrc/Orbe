@@ -1,15 +1,21 @@
 # Orbe
 
-Ilha flutuante minimalista e local para Windows 10/11, com posicionamento personalizável na tela. Funciona totalmente offline, sem APIs, chaves, contas ou servidores.
+Ilha flutuante minimalista e local para Windows 10/11, com posicionamento personalizável na tela. Funciona 100% offline, sem APIs, chaves, contas ou servidores externos.
 
 ## O que faz
 
-- **Identidade discreta e posição flexível**: em repouso, exibe uma pílula compacta com olhos animados piscando; ao clicar, expande com animação elástica suave. Em **Ajustes**, escolha entre 6 posições preajustadas (Topo ou Base: Esquerda, Centro, Direita) ou posicione manualmente arrastando na tela e ajustando X/Y. Se oculta automaticamente quando outro aplicativo entra em tela cheia.
-- **Mídia tocando (SMTC)**: exibe título, artista e capa do que está tocando no Windows (Spotify, navegadores etc.) com botões de anterior, play/pausa e próxima via um único processo PowerShell contínuo.
-- **Brilho da tela**: controle deslizante suave ao vivo (tenta WMI para notebooks e DDC/CI via `dxva2.dll` para monitores externos; se o monitor não suportar, oculta o controle e exibe o motivo).
-- **Foco**: timer configurável (padrão de 25 min) com iniciar, pausar, continuar e zerar, salvando o horário final em disco para continuar corretamente ao reabrir, além de som curto e notificação do Windows ao terminar.
-- **Lembretes**: criação, edição e exclusão de lembretes com data (hoje ou específica), horário e repetição opcional (nunca, diário, dias úteis). Lembretes vencidos com o app fechado aparecem como **Atrasado**, e no horário a ilha abre sozinha com **Feito** e **Adiar 10 min**.
-- **Prioridade na pílula fechada**: Lembrete disparando > tempo do foco > título da música (rolando) > olhos piscando.
+- **Identidade discreta e posição flexível**: em repouso, exibe uma pílula compacta com olhos esmeralda que piscam; ao clicar (ou usar o atalho global), expande com animação elástica suave. Pelo ícone na bandeja do Windows (**Configurações**), escolha entre 6 posições preajustadas, arraste em **Eixo reto** mantendo o alinhamento central ou ajuste coordenadas `X`/`Y`. Oculta-se automaticamente quando outro app entra em tela cheia.
+- **Mídia, Brilho, Volume e Monitor do PC (`Mídia`)**:
+  - **Mídia tocando (SMTC)**: título (com rolagem contínua quando longo), artista e capa do player ativo no Windows com botões de anterior, play/pausa e próxima.
+  - **Brilho da tela**: controle deslizante via WMI (notebooks) ou DDC/CI (`dxva2.dll`) para monitores externos compatíveis.
+  - **Volume geral + Mute rápido**: controle do volume mestre do Windows (CoreAudio) com clique no ícone/rótulo para silenciar ou ativar o som.
+  - **Monitor do PC (CPU e RAM)**: leitura leve opcional de uso de CPU e memória RAM (GB usados/totais). Vem **oculto por padrão** — pode ser ativado em **Configurações** (via bandeja do Windows) e só atualiza enquanto o painel estiver aberto na aba Mídia.
+- **Foco (Pomodoro + Áudio offline)**: timer configurável com alternância automática **Foco ↔ Pausa** (`Ciclo auto`), contador de ciclos, seleção de toques (`Suave`, `Cristal`, `Sino`), notificações do Windows e sons ambiente gerados localmente via Web Audio (`Chuva`, `Ruído`, `Calma`).
+- **Lembretes**: criação, edição e exclusão de lembretes locais com data, horário e repetição (`Não repetir`, `Diário`, `Dias úteis`), marcação de atrasados e alerta automático com **Feito** e **Adiar 10 min**.
+- **Área de Transferência (`Copiados`)**: histórico local dos últimos 25 textos copiados no Windows (`Ctrl+C`), com clique para copiar de volta, fixação de itens importantes (`Pin`), exclusão individual e limpeza rápida.
+- **Notas Rápidas (`Notas`)**: múltiplas anotações simples com título opcional e salvamento automático local imediato, preservadas ao fechar ou reiniciar o aplicativo.
+- **Configurações pela Bandeja (Tray)**: acesse **Abrir**, **Configurações** (atalho global, iniciar com o Windows, hover, tela cheia, toques e posição) e **Sair** clicando com o botão direito no ícone da Orbe na área de notificação do Windows.
+- **Prioridade na pílula fechada**: Modo arrastar > Lembrete disparando > tempo do foco > título da música (rolando) > olhos piscando.
 
 ## Requisitos
 
@@ -22,11 +28,12 @@ Ilha flutuante minimalista e local para Windows 10/11, com posicionamento person
 ```bash
 npm install
 npm run dev
+npm run build
 npm run dist
 ```
 
-- `npm run dev`: inicia o servidor Vite e abre o Electron em modo de desenvolvimento.
-- `npm run build`: valida tipos e compila o frontend e o processo principal do Electron.
+- `npm run dev`: inicia o servidor Vite e abre o Electron em modo de desenvolvimento (no Linux sem sessão gráfica, mantém a pré-visualização web na porta 3000).
+- `npm run build`: valida tipos (`tsc`) e compila o frontend e o processo principal do Electron.
 - `npm run dist`: gera o instalador `.exe` (NSIS) na pasta `release`.
 
 ## Onde fica o instalador e aviso do Windows
