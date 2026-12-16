@@ -13,6 +13,11 @@ const api = {
     ipcRenderer.on('island:command', handler);
     return () => ipcRenderer.removeListener('island:command', handler);
   },
+  onSettingsNavigate: (cb: (category: string) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, category: string) => cb(category);
+    ipcRenderer.on('settings:navigate', handler);
+    return () => ipcRenderer.removeListener('settings:navigate', handler);
+  },
   setMouseIgnore: (ignore: boolean) => {
     ipcRenderer.send('island:set-mouse-ignore', ignore);
   },
@@ -27,6 +32,12 @@ const api = {
   },
   updateSettings: (partial: Record<string, unknown>) =>
     ipcRenderer.invoke('settings:update', partial),
+  resetSettings: () => ipcRenderer.invoke('settings:reset'),
+  openSettings: (category?: string) => ipcRenderer.invoke('settings:open', category),
+  startMoveMode: () => ipcRenderer.invoke('island:start-move'),
+  settingsWindowAction: (action: 'minimize' | 'maximize' | 'close') => {
+    ipcRenderer.send('settings-window:action', action);
+  },
   setPositionPreset: (preset: string) => ipcRenderer.invoke('position:set-preset', preset),
   previewManualPosition: (x: number, y: number, anchorX?: string) => {
     ipcRenderer.send('position:preview-manual', x, y, anchorX);

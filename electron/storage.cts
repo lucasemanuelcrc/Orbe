@@ -6,6 +6,7 @@ import {
   AmbientSoundKind,
   AppSettings,
   ClipboardItem,
+  FeatureSettings,
   FocusState,
   IslandPositionConfig,
   PersistedData,
@@ -34,8 +35,17 @@ const DEFAULT_POSITION: IslandPositionConfig = {
   y: 0,
 };
 
+const DEFAULT_FEATURES: FeatureSettings = {
+  media: { visible: true, enabled: true },
+  focus: { visible: true, enabled: true },
+  reminders: { visible: true, enabled: true },
+  clipboard: { visible: true, enabled: true },
+  notes: { visible: true },
+};
+
 const DEFAULT_SETTINGS: AppSettings = {
   autoExpandOnHover: false,
+  autoMinimizeIdle: true,
   hideInFullscreen: true,
   focusDefaultMinutes: 25,
   focusBreakMinutes: 5,
@@ -48,6 +58,14 @@ const DEFAULT_SETTINGS: AppSettings = {
   globalShortcut: 'Alt+Space',
   launchAtStartup: false,
   showPcMonitor: false,
+  straightAxisLock: true,
+  features: {
+    media: { ...DEFAULT_FEATURES.media },
+    focus: { ...DEFAULT_FEATURES.focus },
+    reminders: { ...DEFAULT_FEATURES.reminders },
+    clipboard: { ...DEFAULT_FEATURES.clipboard },
+    notes: { ...DEFAULT_FEATURES.notes },
+  },
   position: { ...DEFAULT_POSITION },
 };
 
@@ -69,16 +87,77 @@ function getLegacyDataFilePath(): string {
   return path.join(app.getPath('userData'), 'ilhinha-data.json');
 }
 
+export function createDefaultSettings(): AppSettings {
+  return {
+    ...DEFAULT_SETTINGS,
+    features: {
+      media: { ...DEFAULT_FEATURES.media },
+      focus: { ...DEFAULT_FEATURES.focus },
+      reminders: { ...DEFAULT_FEATURES.reminders },
+      clipboard: { ...DEFAULT_FEATURES.clipboard },
+      notes: { ...DEFAULT_FEATURES.notes },
+    },
+    position: { ...DEFAULT_POSITION },
+  };
+}
+
 export function createDefaultData(): PersistedData {
   return {
-    settings: {
-      ...DEFAULT_SETTINGS,
-      position: { ...DEFAULT_POSITION },
-    },
+    settings: createDefaultSettings(),
     focus: { ...DEFAULT_FOCUS },
     reminders: [],
     clipboard: [],
     notes: [],
+  };
+}
+
+export function sanitizeFeatures(raw: unknown): FeatureSettings {
+  if (!raw || typeof raw !== 'object') {
+    return createDefaultSettings().features;
+  }
+  const f = raw as Record<string, unknown>;
+  const media = (f.media && typeof f.media === 'object' ? f.media : {}) as Record<string, unknown>;
+  const focus = (f.focus && typeof f.focus === 'object' ? f.focus : {}) as Record<string, unknown>;
+  const reminders = (f.reminders && typeof f.reminders === 'object'
+    ? f.reminders
+    : {}) as Record<string, unknown>;
+  const clipboard = (f.clipboard && typeof f.clipboard === 'object'
+    ? f.clipboard
+    : {}) as Record<string, unknown>;
+  const notes = (f.notes && typeof f.notes === 'object' ? f.notes : {}) as Record<string, unknown>;
+
+  return {
+    media: {
+      visible: typeof media.visible === 'boolean' ? media.visible : DEFAULT_FEATURES.media.visible,
+      enabled: typeof media.enabled === 'boolean' ? media.enabled : DEFAULT_FEATURES.media.enabled,
+    },
+    focus: {
+      visible: typeof focus.visible === 'boolean' ? focus.visible : DEFAULT_FEATURES.focus.visible,
+      enabled: typeof focus.enabled === 'boolean' ? focus.enabled : DEFAULT_FEATURES.focus.enabled,
+    },
+    reminders: {
+      visible:
+        typeof reminders.visible === 'boolean'
+          ? reminders.visible
+          : DEFAULT_FEATURES.reminders.visible,
+      enabled:
+        typeof reminders.enabled === 'boolean'
+          ? reminders.enabled
+          : DEFAULT_FEATURES.reminders.enabled,
+    },
+    clipboard: {
+      visible:
+        typeof clipboard.visible === 'boolean'
+          ? clipboard.visible
+          : DEFAULT_FEATURES.clipboard.visible,
+      enabled:
+        typeof clipboard.enabled === 'boolean'
+          ? clipboard.enabled
+          : DEFAULT_FEATURES.clipboard.enabled,
+    },
+    notes: {
+      visible: typeof notes.visible === 'boolean' ? notes.visible : DEFAULT_FEATURES.notes.visible,
+    },
   };
 }
 
@@ -236,6 +315,10 @@ export function loadPersistedData(): PersistedData {
         typeof parsed.settings?.autoExpandOnHover === 'boolean'
           ? parsed.settings.autoExpandOnHover
           : DEFAULT_SETTINGS.autoExpandOnHover,
+      autoMinimizeIdle:
+        typeof parsed.settings?.autoMinimizeIdle === 'boolean'
+          ? parsed.settings.autoMinimizeIdle
+          : DEFAULT_SETTINGS.autoMinimizeIdle,
       hideInFullscreen:
         typeof parsed.settings?.hideInFullscreen === 'boolean'
           ? parsed.settings.hideInFullscreen
@@ -263,6 +346,11 @@ export function loadPersistedData(): PersistedData {
         typeof parsed.settings?.showPcMonitor === 'boolean'
           ? parsed.settings.showPcMonitor
           : DEFAULT_SETTINGS.showPcMonitor,
+      straightAxisLock:
+        typeof parsed.settings?.straightAxisLock === 'boolean'
+          ? parsed.settings.straightAxisLock
+          : DEFAULT_SETTINGS.straightAxisLock,
+      features: sanitizeFeatures(parsed.settings?.features),
       position: sanitizePosition(parsed.settings?.position),
     };
 

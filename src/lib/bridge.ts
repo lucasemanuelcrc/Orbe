@@ -3,16 +3,19 @@ import {
   AppStateSnapshot,
   BrightnessState,
   ClipboardItem,
+  FeatureSettings,
   FocusPhase,
   IlhinhaAPI,
   IslandCommand,
   IslandLayoutInfo,
   IslandPositionConfig,
   MediaState,
+  PartialAppSettings,
   PositionAnchorX,
   PositionPreset,
   QuickNoteItem,
   ReminderRepeat,
+  SettingsCategory,
   SystemStats,
   VolumeState,
 } from '../types/ilhinha';
@@ -28,6 +31,34 @@ const DEFAULT_POSITION: IslandPositionConfig = {
   x: 0,
   y: 0,
 };
+
+const createDefaultFeatures = (): FeatureSettings => ({
+  media: { visible: true, enabled: true },
+  focus: { visible: true, enabled: true },
+  reminders: { visible: true, enabled: true },
+  clipboard: { visible: true, enabled: true },
+  notes: { visible: true },
+});
+
+const createDefaultSettings = (): AppSettings => ({
+  autoExpandOnHover: false,
+  autoMinimizeIdle: true,
+  hideInFullscreen: true,
+  focusDefaultMinutes: 25,
+  focusBreakMinutes: 5,
+  focusAutoCycle: false,
+  soundEnabled: true,
+  focusAlertTone: 'chime',
+  reminderAlertTone: 'bell',
+  ambientSound: 'none',
+  ambientVolume: 35,
+  globalShortcut: 'Alt+Space',
+  launchAtStartup: false,
+  showPcMonitor: false,
+  straightAxisLock: true,
+  features: createDefaultFeatures(),
+  position: { ...DEFAULT_POSITION },
+});
 
 function anchorFromPreset(preset: PositionPreset): 'left' | 'center' | 'right' {
   if (preset.endsWith('-left')) return 'left';
@@ -111,7 +142,56 @@ function createBrowserFallback(): IlhinhaAPI {
   const listeners = new Set<(s: AppStateSnapshot) => void>();
   const cmdListeners = new Set<(c: IslandCommand) => void>();
   const mediaListeners = new Set<(m: MediaState) => void>();
+  const settingsNavListeners = new Set<(cat: SettingsCategory) => void>();
   let pillWidth = 82;
+
+  const mergeFeatures = (
+    base: FeatureSettings,
+    raw?: PartialAppSettings['features']
+  ): FeatureSettings => {
+    if (!raw) {
+      return {
+        media: { ...base.media },
+        focus: { ...base.focus },
+        reminders: { ...base.reminders },
+        clipboard: { ...base.clipboard },
+        notes: { ...base.notes },
+      };
+    }
+    return {
+      media: {
+        visible: typeof raw.media?.visible === 'boolean' ? raw.media.visible : base.media.visible,
+        enabled: typeof raw.media?.enabled === 'boolean' ? raw.media.enabled : base.media.enabled,
+      },
+      focus: {
+        visible: typeof raw.focus?.visible === 'boolean' ? raw.focus.visible : base.focus.visible,
+        enabled: typeof raw.focus?.enabled === 'boolean' ? raw.focus.enabled : base.focus.enabled,
+      },
+      reminders: {
+        visible:
+          typeof raw.reminders?.visible === 'boolean'
+            ? raw.reminders.visible
+            : base.reminders.visible,
+        enabled:
+          typeof raw.reminders?.enabled === 'boolean'
+            ? raw.reminders.enabled
+            : base.reminders.enabled,
+      },
+      clipboard: {
+        visible:
+          typeof raw.clipboard?.visible === 'boolean'
+            ? raw.clipboard.visible
+            : base.clipboard.visible,
+        enabled:
+          typeof raw.clipboard?.enabled === 'boolean'
+            ? raw.clipboard.enabled
+            : base.clipboard.enabled,
+      },
+      notes: {
+        visible: typeof raw.notes?.visible === 'boolean' ? raw.notes.visible : base.notes.visible,
+      },
+    };
+  };
 
   const loadState = (): AppStateSnapshot => {
     try {
@@ -152,20 +232,25 @@ function createBrowserFallback(): IlhinhaAPI {
               }
             : { ...DEFAULT_POSITION };
 
+        const defaults = createDefaultSettings();
         const settings: AppSettings = {
-          autoExpandOnHover: parsed.settings?.autoExpandOnHover ?? false,
-          hideInFullscreen: parsed.settings?.hideInFullscreen ?? true,
-          focusDefaultMinutes: parsed.settings?.focusDefaultMinutes ?? 25,
-          focusBreakMinutes: parsed.settings?.focusBreakMinutes ?? 5,
-          focusAutoCycle: parsed.settings?.focusAutoCycle ?? false,
-          soundEnabled: parsed.settings?.soundEnabled ?? true,
-          focusAlertTone: parsed.settings?.focusAlertTone ?? 'chime',
-          reminderAlertTone: parsed.settings?.reminderAlertTone ?? 'bell',
-          ambientSound: parsed.settings?.ambientSound ?? 'none',
-          ambientVolume: parsed.settings?.ambientVolume ?? 35,
-          globalShortcut: parsed.settings?.globalShortcut ?? 'Alt+Space',
-          launchAtStartup: parsed.settings?.launchAtStartup ?? false,
-          showPcMonitor: parsed.settings?.showPcMonitor ?? false,
+          autoExpandOnHover: parsed.settings?.autoExpandOnHover ?? defaults.autoExpandOnHover,
+          autoMinimizeIdle: parsed.settings?.autoMinimizeIdle ?? defaults.autoMinimizeIdle,
+          hideInFullscreen: parsed.settings?.hideInFullscreen ?? defaults.hideInFullscreen,
+          focusDefaultMinutes:
+            parsed.settings?.focusDefaultMinutes ?? defaults.focusDefaultMinutes,
+          focusBreakMinutes: parsed.settings?.focusBreakMinutes ?? defaults.focusBreakMinutes,
+          focusAutoCycle: parsed.settings?.focusAutoCycle ?? defaults.focusAutoCycle,
+          soundEnabled: parsed.settings?.soundEnabled ?? defaults.soundEnabled,
+          focusAlertTone: parsed.settings?.focusAlertTone ?? defaults.focusAlertTone,
+          reminderAlertTone: parsed.settings?.reminderAlertTone ?? defaults.reminderAlertTone,
+          ambientSound: parsed.settings?.ambientSound ?? defaults.ambientSound,
+          ambientVolume: parsed.settings?.ambientVolume ?? defaults.ambientVolume,
+          globalShortcut: parsed.settings?.globalShortcut ?? defaults.globalShortcut,
+          launchAtStartup: parsed.settings?.launchAtStartup ?? defaults.launchAtStartup,
+          showPcMonitor: parsed.settings?.showPcMonitor ?? defaults.showPcMonitor,
+          straightAxisLock: parsed.settings?.straightAxisLock ?? defaults.straightAxisLock,
+          features: mergeFeatures(defaults.features, parsed.settings?.features),
           position,
         };
 
@@ -193,22 +278,7 @@ function createBrowserFallback(): IlhinhaAPI {
       // ignora erro de leitura
     }
     return {
-      settings: {
-        autoExpandOnHover: false,
-        hideInFullscreen: true,
-        focusDefaultMinutes: 25,
-        focusBreakMinutes: 5,
-        focusAutoCycle: false,
-        soundEnabled: true,
-        focusAlertTone: 'chime',
-        reminderAlertTone: 'bell',
-        ambientSound: 'none',
-        ambientVolume: 35,
-        globalShortcut: 'Alt+Space',
-        launchAtStartup: false,
-        showPcMonitor: false,
-        position: { ...DEFAULT_POSITION },
-      },
+      settings: createDefaultSettings(),
       focus: {
         status: 'idle',
         phase: 'focus',
@@ -229,6 +299,13 @@ function createBrowserFallback(): IlhinhaAPI {
   };
 
   let state = loadState();
+
+  window.addEventListener('storage', (e) => {
+    if (e.key === STORAGE_KEY) {
+      state = loadState();
+      listeners.forEach((cb) => cb(structuredClone(state)));
+    }
+  });
 
   const persist = () => {
     state.layout = computeFallbackLayout(state.settings.position, pillWidth);
@@ -255,6 +332,7 @@ function createBrowserFallback(): IlhinhaAPI {
 
   window.addEventListener('copy', () => {
     try {
+      if (!state.settings.features.clipboard.enabled) return;
       const selected = window.getSelection()?.toString() || '';
       if (!selected.trim()) return;
       const text = selected.slice(0, 12_000);
@@ -290,7 +368,11 @@ function createBrowserFallback(): IlhinhaAPI {
 
   window.setInterval(() => {
     const now = Date.now();
-    if (state.focus.status === 'running' && state.focus.endTimeMs) {
+    if (
+      state.settings.features.focus.enabled &&
+      state.focus.status === 'running' &&
+      state.focus.endTimeMs
+    ) {
       const rem = Math.max(0, Math.ceil((state.focus.endTimeMs - now) / 1000));
       if (rem <= 0) {
         const completedPhase: FocusPhase = state.focus.phase === 'break' ? 'break' : 'focus';
@@ -346,7 +428,7 @@ function createBrowserFallback(): IlhinhaAPI {
       }
     }
 
-    if (!state.firingReminderId) {
+    if (state.settings.features.reminders.enabled && !state.firingReminderId) {
       const due = state.reminders.find((r) => {
         if (r.completedAtMs !== null || r.overdue) return false;
         const [y, m, d] = r.dateISO.split('-').map(Number);
@@ -384,21 +466,39 @@ function createBrowserFallback(): IlhinhaAPI {
       cmdListeners.add(cb);
       return () => cmdListeners.delete(cb);
     },
+    onSettingsNavigate: (cb) => {
+      settingsNavListeners.add(cb);
+      return () => settingsNavListeners.delete(cb);
+    },
     setMouseIgnore: () => {},
     setExpandedState: () => {},
     setPillWidth: (width: number) => {
       pillWidth = Math.min(196, Math.max(72, Math.round(width)));
     },
     setDraggingWindow: () => {},
-    updateSettings: async (partial: Partial<AppSettings>) => {
+    updateSettings: async (partial: PartialAppSettings) => {
+      const nextFeatures = mergeFeatures(state.settings.features, partial.features);
       state = {
         ...state,
         settings: {
           ...state.settings,
           ...partial,
+          features: nextFeatures,
           position: state.settings.position,
         },
       };
+      if (!nextFeatures.focus.enabled && state.focus.status === 'running' && state.focus.endTimeMs) {
+        const rem = Math.max(1, Math.ceil((state.focus.endTimeMs - Date.now()) / 1000));
+        state.focus = {
+          ...state.focus,
+          status: 'paused',
+          remainingSeconds: rem,
+          endTimeMs: null,
+        };
+      }
+      if (!nextFeatures.reminders.enabled && state.firingReminderId) {
+        state.firingReminderId = null;
+      }
       if (state.focus.status === 'idle' && (partial.focusDefaultMinutes || partial.focusBreakMinutes)) {
         const mins =
           state.focus.phase === 'break'
@@ -410,6 +510,32 @@ function createBrowserFallback(): IlhinhaAPI {
       persist();
       return structuredClone(state);
     },
+    resetSettings: async () => {
+      state = {
+        ...state,
+        settings: createDefaultSettings(),
+      };
+      if (state.focus.status === 'idle') {
+        const mins =
+          state.focus.phase === 'break'
+            ? state.settings.focusBreakMinutes
+            : state.settings.focusDefaultMinutes;
+        state.focus.durationSeconds = mins * 60;
+        state.focus.remainingSeconds = mins * 60;
+      }
+      persist();
+      return structuredClone(state);
+    },
+    openSettings: async (category?: SettingsCategory) => {
+      if (category) {
+        settingsNavListeners.forEach((cb) => cb(category));
+      }
+      cmdListeners.forEach((cb) => cb({ type: 'open-tab', tab: 'settings' }));
+    },
+    startMoveMode: async () => {
+      cmdListeners.forEach((cb) => cb({ type: 'start-move-mode' }));
+    },
+    settingsWindowAction: () => {},
     setPositionPreset: async (preset: PositionPreset) => {
       const nextPos: IslandPositionConfig = {
         ...state.settings.position,

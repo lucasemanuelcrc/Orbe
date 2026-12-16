@@ -1,4 +1,37 @@
-export type PanelTab = 'media' | 'focus' | 'reminders' | 'clipboard' | 'notes' | 'settings';
+export type MainPanelTab = 'media' | 'focus' | 'reminders' | 'clipboard' | 'notes';
+export type PanelTab = MainPanelTab | 'settings';
+
+export type SettingsCategory =
+  | 'general'
+  | 'interface'
+  | 'appearance'
+  | 'positioning'
+  | 'animations'
+  | 'notifications'
+  | 'shortcuts'
+  | 'account';
+
+export interface FeatureSettings {
+  media: {
+    visible: boolean;
+    enabled: boolean;
+  };
+  focus: {
+    visible: boolean;
+    enabled: boolean;
+  };
+  reminders: {
+    visible: boolean;
+    enabled: boolean;
+  };
+  clipboard: {
+    visible: boolean;
+    enabled: boolean;
+  };
+  notes: {
+    visible: boolean;
+  };
+}
 
 export type ReminderRepeat = 'none' | 'daily' | 'weekdays';
 
@@ -38,6 +71,7 @@ export interface IslandLayoutInfo {
 
 export interface AppSettings {
   autoExpandOnHover: boolean;
+  autoMinimizeIdle: boolean;
   hideInFullscreen: boolean;
   focusDefaultMinutes: number;
   focusBreakMinutes: number;
@@ -50,6 +84,8 @@ export interface AppSettings {
   globalShortcut: string;
   launchAtStartup: boolean;
   showPcMonitor: boolean;
+  straightAxisLock: boolean;
+  features: FeatureSettings;
   position: IslandPositionConfig;
 }
 

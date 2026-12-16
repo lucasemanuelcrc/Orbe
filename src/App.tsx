@@ -7,7 +7,6 @@ import {
   Coffee,
   Cpu,
   Disc3,
-  Keyboard,
   MemoryStick,
   Move,
   Pause,
@@ -15,7 +14,6 @@ import {
   Pin,
   Play,
   Plus,
-  Power,
   Repeat,
   RotateCcw,
   Settings,
@@ -31,6 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import { getBridge } from './lib/bridge';
+import { SettingsCenter } from './components/SettingsCenter';
 import {
   playShortSound,
   setAmbientVolume as setWebAmbientVolume,
@@ -42,30 +41,26 @@ import {
   AmbientSoundKind,
   AppStateSnapshot,
   BrightnessState,
+  MainPanelTab,
   MediaState,
-  PanelTab,
   PositionAnchorX,
-  PositionPreset,
   ReminderItem,
   ReminderRepeat,
+  SettingsCategory,
   SystemStats,
   VolumeState,
 } from './types/ilhinha';
-
-const POSITION_PRESETS: Array<{ id: PositionPreset; label: string }> = [
-  { id: 'top-left', label: 'Topo Esq' },
-  { id: 'top-center', label: 'Topo Centro' },
-  { id: 'top-right', label: 'Topo Dir' },
-  { id: 'bottom-left', label: 'Base Esq' },
-  { id: 'bottom-center', label: 'Base Centro' },
-  { id: 'bottom-right', label: 'Base Dir' },
-];
 
 function formatMMSS(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
   const m = Math.floor(safe / 60);
   const s = safe % 60;
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function formatCurrentHHMM(): string {
+  const now = new Date();
+  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 }
 
 function getTodayISO(): string {
@@ -92,27 +87,6 @@ function formatDateShort(dateISO: string): string {
   const parts = dateISO.split('-');
   if (parts.length === 3) return `${parts[2]}/${parts[1]}`;
   return dateISO;
-}
-
-function keyEventToAccelerator(e: KeyboardEvent): string | null {
-  const ignored = new Set(['Control', 'Shift', 'Alt', 'Meta', 'CapsLock', 'Tab']);
-  if (ignored.has(e.key)) return null;
-
-  const mods: string[] = [];
-  if (e.ctrlKey) mods.push('Ctrl');
-  if (e.altKey) mods.push('Alt');
-  if (e.shiftKey) mods.push('Shift');
-  if (mods.length === 0) return null;
-
-  let key = e.key;
-  if (key === ' ') key = 'Space';
-  else if (key.length === 1) key = key.toUpperCase();
-  else if (key === 'ArrowUp') key = 'Up';
-  else if (key === 'ArrowDown') key = 'Down';
-  else if (key === 'ArrowLeft') key = 'Left';
-  else if (key === 'ArrowRight') key = 'Right';
-
-  return [...mods, key].join('+');
 }
 
 function matchesAccelerator(e: KeyboardEvent, accelerator: string): boolean {
@@ -199,7 +173,58 @@ function MarqueeText({ text, className }: { text: string; className: string }) {
   );
 }
 
+function SettingsWindowRoot({ initialCategory }: { initialCategory?: SettingsCategory }) {
+  const bridge = useMemo(() => getBridge(), []);
+  const [appState, setAppState] = useState<AppStateSnapshot | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    bridge.getState().then((s) => {
+      if (mounted) setAppState(s);
+    });
+    const unsub = bridge.onStateChange((next) => {
+      setAppState(next);
+    });
+    return () => {
+      mounted = false;
+      unsub();
+    };
+  }, [bridge]);
+
+  if (!appState) {
+    return <div className="w-full h-full bg-[#060A08]" />;
+  }
+
+  return (
+    <SettingsCenter
+      bridge={bridge}
+      appState={appState}
+      initialCategory={initialCategory}
+      mode="window"
+    />
+  );
+}
+
 export default function App() {
+  const windowParams = useMemo(() => {
+    if (typeof window === 'undefined') {
+      return { windowMode: null as string | null, section: undefined as SettingsCategory | undefined };
+    }
+    const params = new URLSearchParams(window.location.search);
+    return {
+      windowMode: params.get('window'),
+      section: (params.get('section') as SettingsCategory | null) || undefined,
+    };
+  }, []);
+
+  if (windowParams.windowMode === 'settings') {
+    return <SettingsWindowRoot initialCategory={windowParams.section} />;
+  }
+
+  return <OrbeIsland />;
+}
+
+function OrbeIsland() {
   const bridge = useMemo(() => getBridge(), []);
   const islandRef = useRef<HTMLDivElement | null>(null);
   const pillMeasureRef = useRef<HTMLDivElement | null>(null);
@@ -209,19 +234,21 @@ export default function App() {
   const [expanded, setExpanded] = useState(false);
   const [pinned, setPinned] = useState(false);
   const [isPillHovered, setIsPillHovered] = useState(false);
+  const [idleMinimizeReady, setIdleMinimizeReady] = useState(false);
+  const isMinimizedRef = useRef(false);
+  const [nowClockText, setNowClockText] = useState<string>(() => formatCurrentHHMM());
   const [isMoveMode, setIsMoveMode] = useState(false);
-  const [straightAxisLock, setStraightAxisLock] = useState(true);
   const [isDraggingPos, setIsDraggingPos] = useState(false);
   const isDraggingPosRef = useRef(false);
   const [pillWidth, setPillWidth] = useState(80);
   const [panelHeight, setPanelHeight] = useState(210);
-  const [activeTab, setActiveTab] = useState<PanelTab>('media');
-  const lastMainTabRef = useRef<'media' | 'focus' | 'reminders' | 'clipboard' | 'notes'>('media');
+  const [activeTab, setActiveTab] = useState<MainPanelTab>('media');
   const [isEditingInput, setIsEditingInput] = useState(false);
+  const [showPreviewSettings, setShowPreviewSettings] = useState(false);
+  const [previewSettingsCategory, setPreviewSettingsCategory] =
+    useState<SettingsCategory>('general');
 
   const [appState, setAppState] = useState<AppStateSnapshot | null>(null);
-  const [manualXDraft, setManualXDraft] = useState('0');
-  const [manualYDraft, setManualYDraft] = useState('0');
   const [media, setMedia] = useState<MediaState>({
     available: false,
     playing: false,
@@ -261,7 +288,6 @@ export default function App() {
   const [customFocusMin, setCustomFocusMin] = useState<number>(25);
   const [customBreakMin, setCustomBreakMin] = useState<number>(5);
   const [ambientPlaying, setAmbientPlaying] = useState(false);
-  const [isRecordingShortcut, setIsRecordingShortcut] = useState(false);
 
   // Estado do formulário de lembretes
   const [showReminderForm, setShowReminderForm] = useState(false);
@@ -304,13 +330,6 @@ export default function App() {
       setCustomBreakMin(appState.settings.focusBreakMinutes);
     }
   }, [appState?.settings.focusDefaultMinutes, appState?.settings.focusBreakMinutes]);
-
-  useEffect(() => {
-    if (appState?.layout && !isEditingInput && !isDraggingPos) {
-      setManualXDraft(String(appState.layout.resolvedX));
-      setManualYDraft(String(appState.layout.resolvedY));
-    }
-  }, [appState?.layout, isDraggingPos, isEditingInput]);
 
   useEffect(() => {
     isDraggingPosRef.current = isDraggingPos;
@@ -502,21 +521,29 @@ export default function App() {
     const unsubMedia = bridge.onMediaUpdate((next) => {
       setMedia(next);
     });
+    const unsubNav = bridge.onSettingsNavigate?.((cat) => {
+      setPreviewSettingsCategory(cat);
+    });
     const unsubCmd = bridge.onCommand((cmd) => {
       if (cmd.type === 'expand') {
         setIsMoveMode(false);
-        setActiveTab((prev) => (prev === 'settings' ? lastMainTabRef.current : prev));
         setExpanded(true);
         setPinned(true);
       } else if (cmd.type === 'collapse') {
         setIsMoveMode(false);
         setExpanded(false);
         setPinned(false);
-        setActiveTab((prev) => (prev === 'settings' ? lastMainTabRef.current : prev));
+      } else if (cmd.type === 'start-move-mode') {
+        setExpanded(false);
+        setPinned(false);
+        setIsMoveMode(true);
       } else if (cmd.type === 'open-tab' && cmd.tab) {
         setIsMoveMode(false);
-        if (cmd.tab !== 'settings') {
-          lastMainTabRef.current = cmd.tab;
+        if (cmd.tab === 'settings') {
+          if (!bridge.isElectron) {
+            setShowPreviewSettings(true);
+          }
+          return;
         }
         setActiveTab(cmd.tab);
         setExpanded(true);
@@ -530,6 +557,7 @@ export default function App() {
       mounted = false;
       unsubState();
       unsubMedia();
+      unsubNav?.();
       unsubCmd();
     };
   }, [bridge, refreshBrightness, refreshVolume]);
@@ -686,7 +714,7 @@ export default function App() {
     };
   }, [flushPendingNoteSave]);
 
-  // Reforça a medição ao expandir, trocar de aba ou concluir carregamento de hardware
+  // Reforça a medição ao expandir, trocar de aba, passar o cursor ou alterar mídia
   useEffect(() => {
     const raf = window.requestAnimationFrame(measureSizes);
     return () => window.cancelAnimationFrame(raf);
@@ -694,6 +722,10 @@ export default function App() {
     measureSizes,
     expanded,
     activeTab,
+    isPillHovered,
+    media.title,
+    media.playing,
+    media.coverDataUrl,
     brightness.loading,
     brightness.supported,
     volume.loading,
@@ -728,11 +760,13 @@ export default function App() {
       const el = islandRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
+      const padX = isMinimizedRef.current ? 10 : 0;
+      const padY = isMinimizedRef.current ? 12 : 0;
       const inside =
-        e.clientX >= rect.left &&
-        e.clientX <= rect.right &&
-        e.clientY >= rect.top &&
-        e.clientY <= rect.bottom;
+        e.clientX >= rect.left - padX &&
+        e.clientX <= rect.right + padX &&
+        e.clientY >= rect.top - padY &&
+        e.clientY <= rect.bottom + padY;
       bridge.setMouseIgnore(!inside);
     };
 
@@ -742,24 +776,9 @@ export default function App() {
     };
   }, [bridge]);
 
-  // Esc para fechar quando expandida, gravar atalho ou alternar na pré-visualização
+  // Esc para fechar quando expandida ou alternar na pré-visualização
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isRecordingShortcut) {
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.key === 'Escape') {
-          setIsRecordingShortcut(false);
-          return;
-        }
-        const accel = keyEventToAccelerator(e);
-        if (accel) {
-          setIsRecordingShortcut(false);
-          void bridge.updateSettings({ globalShortcut: accel });
-        }
-        return;
-      }
-
       if (
         !bridge.isElectron &&
         appState?.settings.globalShortcut &&
@@ -769,9 +788,7 @@ export default function App() {
         if (expanded) {
           setExpanded(false);
           setPinned(false);
-          setActiveTab((prev) => (prev === 'settings' ? lastMainTabRef.current : prev));
         } else {
-          setActiveTab((prev) => (prev === 'settings' ? lastMainTabRef.current : prev));
           setExpanded(true);
           setPinned(true);
         }
@@ -779,18 +796,18 @@ export default function App() {
       }
 
       if (e.key === 'Escape') {
+        if (showPreviewSettings) {
+          setShowPreviewSettings(false);
+          return;
+        }
         if (isMoveMode) {
           setIsMoveMode(false);
-          setExpanded(true);
-          setPinned(true);
-          setActiveTab('settings');
           return;
         }
         if (expanded) {
           setExpanded(false);
           setPinned(false);
           setIsEditingInput(false);
-          setActiveTab((prev) => (prev === 'settings' ? lastMainTabRef.current : prev));
         }
       }
     };
@@ -801,7 +818,7 @@ export default function App() {
     bridge,
     expanded,
     isMoveMode,
-    isRecordingShortcut,
+    showPreviewSettings,
   ]);
 
   const clearLeaveTimer = useCallback(() => {
@@ -818,7 +835,6 @@ export default function App() {
       setIsPillHovered(true);
     }
     if (appState?.settings.autoExpandOnHover === true && !expanded && !isMoveMode) {
-      setActiveTab((prev) => (prev === 'settings' ? lastMainTabRef.current : prev));
       setExpanded(true);
     }
   }, [appState?.settings.autoExpandOnHover, bridge, clearLeaveTimer, expanded, isMoveMode]);
@@ -826,6 +842,13 @@ export default function App() {
   const handleMouseLeave = useCallback(() => {
     if (isDraggingPosRef.current) return;
     clearLeaveTimer();
+    if (!expanded) {
+      leaveTimeoutRef.current = window.setTimeout(() => {
+        setIsPillHovered(false);
+        bridge.setMouseIgnore(true);
+      }, 180);
+      return;
+    }
     setIsPillHovered(false);
     if (pinned || isEditingInput || appState?.settings.autoExpandOnHover !== true) {
       bridge.setMouseIgnore(true);
@@ -833,17 +856,22 @@ export default function App() {
     }
     leaveTimeoutRef.current = window.setTimeout(() => {
       setExpanded(false);
-      setActiveTab((prev) => (prev === 'settings' ? lastMainTabRef.current : prev));
       bridge.setMouseIgnore(true);
     }, 180);
-  }, [appState?.settings.autoExpandOnHover, bridge, clearLeaveTimer, isEditingInput, pinned]);
+  }, [
+    appState?.settings.autoExpandOnHover,
+    bridge,
+    clearLeaveTimer,
+    expanded,
+    isEditingInput,
+    pinned,
+  ]);
 
   const handlePillClick = () => {
     clearLeaveTimer();
     if (isMoveMode) return;
     if (!expanded) {
       setIsPillHovered(false);
-      setActiveTab((prev) => (prev === 'settings' ? lastMainTabRef.current : prev));
       setExpanded(true);
       setPinned(true);
     }
@@ -854,9 +882,7 @@ export default function App() {
     setPinned(false);
     setExpanded(false);
     setIsEditingInput(false);
-    setIsRecordingShortcut(false);
     setIsPillHovered(false);
-    setActiveTab((prev) => (prev === 'settings' ? lastMainTabRef.current : prev));
     bridge.setMouseIgnore(true);
   };
 
@@ -871,6 +897,8 @@ export default function App() {
     },
     []
   );
+
+  const straightAxisLock = appState?.settings.straightAxisLock ?? true;
 
   const startWindowDrag = useCallback(
     (e: React.PointerEvent, exitMoveModeOnEnd = false) => {
@@ -977,9 +1005,6 @@ export default function App() {
           }
         } else if (exitMoveModeOnEnd) {
           setIsMoveMode(false);
-          setExpanded(true);
-          setPinned(true);
-          setActiveTab('settings');
         }
       };
 
@@ -997,6 +1022,7 @@ export default function App() {
 
   const settings = appState?.settings ?? {
     autoExpandOnHover: false,
+    autoMinimizeIdle: true,
     hideInFullscreen: true,
     focusDefaultMinutes: 25,
     focusBreakMinutes: 5,
@@ -1009,6 +1035,14 @@ export default function App() {
     globalShortcut: 'Alt+Space',
     launchAtStartup: false,
     showPcMonitor: false,
+    straightAxisLock: true,
+    features: {
+      media: { visible: true, enabled: true },
+      focus: { visible: true, enabled: true },
+      reminders: { visible: true, enabled: true },
+      clipboard: { visible: true, enabled: true },
+      notes: { visible: true },
+    },
     position: {
       mode: 'preset' as const,
       preset: 'top-center' as const,
@@ -1035,8 +1069,6 @@ export default function App() {
     }
   }, [ambientPlaying, settings.ambientVolume]);
 
-  const currentAnchorX = resolveBaseAnchorX(settings.position);
-
   const layout = appState?.layout ?? {
     verticalAnchor: 'top' as const,
     horizontalAnchor: 'center' as const,
@@ -1060,23 +1092,138 @@ export default function App() {
     (r) => r.id === appState.firingReminderId
   );
 
-  const commitDraftCoordinates = (
-    nextXRaw: string,
-    nextYRaw: string,
-    anchorOverride?: PositionAnchorX
-  ) => {
-    const parsedX = Number(nextXRaw);
-    const parsedY = Number(nextYRaw);
-    const x = Number.isFinite(parsedX)
-      ? Math.min(layout.maxX, Math.max(0, Math.round(parsedX)))
-      : layout.resolvedX;
-    const y = Number.isFinite(parsedY)
-      ? Math.min(layout.maxY, Math.max(0, Math.round(parsedY)))
-      : layout.resolvedY;
-    setManualXDraft(String(x));
-    setManualYDraft(String(y));
-    void bridge.commitManualPosition(x, y, anchorOverride ?? currentAnchorX);
-  };
+  const visibleTabs = useMemo(() => {
+    const list: Array<{
+      id: MainPanelTab;
+      label: string;
+      icon: React.ComponentType<{ className?: string }>;
+      indicator:
+        | 'none'
+        | 'emerald-soft'
+        | 'emerald-active'
+        | 'emerald-paused'
+        | 'amber-alert'
+        | 'amber-overdue';
+    }> = [];
+
+    if (settings.features.media.visible) {
+      list.push({
+        id: 'media',
+        label: 'Mídia',
+        icon: Disc3,
+        indicator:
+          settings.features.media.enabled && media.playing ? 'emerald-soft' : 'none',
+      });
+    }
+    if (settings.features.focus.visible) {
+      list.push({
+        id: 'focus',
+        label: 'Foco',
+        icon: Clock,
+        indicator:
+          settings.features.focus.enabled && focus.status === 'running'
+            ? 'emerald-active'
+            : settings.features.focus.enabled && focus.status === 'paused'
+            ? 'emerald-paused'
+            : 'none',
+      });
+    }
+    if (settings.features.reminders.visible) {
+      const hasOverdue = (appState?.reminders ?? []).some(
+        (r) => !r.completedAtMs && r.overdue
+      );
+      list.push({
+        id: 'reminders',
+        label: 'Lembretes',
+        icon: Bell,
+        indicator: !settings.features.reminders.enabled
+          ? 'none'
+          : firingReminder
+          ? 'amber-alert'
+          : hasOverdue
+          ? 'amber-overdue'
+          : 'none',
+      });
+    }
+    if (settings.features.clipboard.visible) {
+      list.push({
+        id: 'clipboard',
+        label: 'Copiados',
+        icon: ClipboardCopy,
+        indicator: 'none',
+      });
+    }
+    if (settings.features.notes.visible) {
+      list.push({
+        id: 'notes',
+        label: 'Notas',
+        icon: StickyNote,
+        indicator: 'none',
+      });
+    }
+    return list;
+  }, [
+    appState?.reminders,
+    firingReminder,
+    focus.status,
+    media.playing,
+    settings.features.clipboard.visible,
+    settings.features.focus.enabled,
+    settings.features.focus.visible,
+    settings.features.media.enabled,
+    settings.features.media.visible,
+    settings.features.notes.visible,
+    settings.features.reminders.enabled,
+    settings.features.reminders.visible,
+  ]);
+
+  useEffect(() => {
+    if (visibleTabs.length > 0 && !visibleTabs.some((t) => t.id === activeTab)) {
+      setActiveTab(visibleTabs[0].id);
+    }
+  }, [activeTab, visibleTabs]);
+
+  const hasOverdueReminder =
+    settings.features.reminders.enabled &&
+    (appState?.reminders ?? []).some((r) => !r.completedAtMs && r.overdue);
+  const isMediaPlayingState = settings.features.media.enabled && media.playing;
+  const isMediaPausedState =
+    settings.features.media.enabled && !media.playing && Boolean(media.title);
+
+  const hasActiveUsage =
+    expanded ||
+    isMoveMode ||
+    isDraggingPos ||
+    showPreviewSettings ||
+    isPillHovered ||
+    (settings.features.reminders.enabled && Boolean(firingReminder)) ||
+    (settings.features.focus.enabled && (focus.status === 'running' || focus.status === 'paused'));
+
+  useEffect(() => {
+    if (!settings.autoMinimizeIdle || hasActiveUsage) {
+      setIdleMinimizeReady(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setIdleMinimizeReady(true);
+    }, 850);
+    return () => window.clearTimeout(timer);
+  }, [hasActiveUsage, settings.autoMinimizeIdle]);
+
+  const isMinimized = settings.autoMinimizeIdle && !hasActiveUsage && idleMinimizeReady;
+
+  useEffect(() => {
+    isMinimizedRef.current = isMinimized;
+  }, [isMinimized]);
+
+  useEffect(() => {
+    if (expanded || !isPillHovered) return;
+    setNowClockText(formatCurrentHHMM());
+    const timer = window.setInterval(() => {
+      setNowClockText(formatCurrentHHMM());
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [expanded, isPillHovered]);
 
   const openNewReminderForm = () => {
     setEditingReminderId(null);
@@ -1224,7 +1371,7 @@ export default function App() {
       );
     }
 
-    if (firingReminder) {
+    if (settings.features.reminders.enabled && firingReminder) {
       return (
         <div className="flex items-center gap-2 min-w-0 px-1 max-w-[162px]">
           <Bell className="w-3.5 h-3.5 text-amber-400 shrink-0" />
@@ -1236,7 +1383,10 @@ export default function App() {
       );
     }
 
-    if (focus.status === 'running' || focus.status === 'paused') {
+    if (
+      settings.features.focus.enabled &&
+      (focus.status === 'running' || focus.status === 'paused')
+    ) {
       const isBreak = focus.phase === 'break';
       return (
         <div className="flex items-center gap-2 px-1">
@@ -1256,19 +1406,50 @@ export default function App() {
       );
     }
 
-    if (media.title) {
+    if (settings.features.media.enabled && media.title) {
       return (
-        <div className="flex items-center gap-2 min-w-0 px-1 max-w-[162px]">
-          <Disc3
-            className={`w-3.5 h-3.5 text-emerald-400 shrink-0 ${
-              media.playing ? 'animate-spin' : ''
-            }`}
-            style={{ animationDuration: '5s' }}
-          />
+        <div className="flex items-center gap-2 min-w-0 px-0.5 max-w-[164px]">
+          {media.coverDataUrl ? (
+            <img
+              src={media.coverDataUrl}
+              alt=""
+              className="w-[18px] h-[18px] rounded-[5px] object-cover shrink-0 border border-emerald-300/25 shadow-sm"
+            />
+          ) : (
+            <Disc3
+              className={`w-3.5 h-3.5 text-emerald-400 shrink-0 ${
+                media.playing ? 'animate-spin' : ''
+              }`}
+              style={{ animationDuration: '5s' }}
+            />
+          )}
           <MarqueeText
             text={media.title}
             className="text-xs font-medium text-[#EFFAF4]"
           />
+          {media.playing && (
+            <span
+              aria-hidden="true"
+              className="inline-flex items-end gap-[2px] h-3 shrink-0 pr-0.5"
+            >
+              <span
+                className="orbe-eq-bar w-[2px] h-[11px] rounded-full bg-emerald-400"
+                style={{ animationDelay: '0ms', animationDuration: '0.72s' }}
+              />
+              <span
+                className="orbe-eq-bar w-[2px] h-[11px] rounded-full bg-emerald-300"
+                style={{ animationDelay: '180ms', animationDuration: '0.62s' }}
+              />
+              <span
+                className="orbe-eq-bar w-[2px] h-[11px] rounded-full bg-emerald-400"
+                style={{ animationDelay: '90ms', animationDuration: '0.84s' }}
+              />
+              <span
+                className="orbe-eq-bar w-[2px] h-[11px] rounded-full bg-emerald-300/85"
+                style={{ animationDelay: '260ms', animationDuration: '0.68s' }}
+              />
+            </span>
+          )}
         </div>
       );
     }
@@ -1276,7 +1457,7 @@ export default function App() {
     return (
       <div
         aria-label="Orbe"
-        className="relative flex items-center justify-center gap-2.5 px-2 py-0.5"
+        className="relative flex items-center justify-center gap-2.5 px-1.5 py-0.5"
       >
         <span
           aria-hidden="true"
@@ -1284,17 +1465,24 @@ export default function App() {
             isPillHovered ? 'bg-emerald-400/30 opacity-100' : 'bg-emerald-400/18 opacity-80'
           }`}
         />
-        <span
-          className={`relative orbe-eye block w-[6px] h-[13px] rounded-full ${
-            isPillHovered ? 'orbe-eye-hovered' : ''
-          }`}
-        />
-        <span
-          className={`relative orbe-eye block w-[6px] h-[13px] rounded-full ${
-            isPillHovered ? 'orbe-eye-hovered' : ''
-          }`}
-          style={{ animationDelay: '0.04s' }}
-        />
+        <span className="relative flex items-center gap-2 shrink-0">
+          <span
+            className={`relative orbe-eye block w-[6px] h-[13px] rounded-full ${
+              isPillHovered ? 'orbe-eye-hovered' : ''
+            }`}
+          />
+          <span
+            className={`relative orbe-eye block w-[6px] h-[13px] rounded-full ${
+              isPillHovered ? 'orbe-eye-hovered' : ''
+            }`}
+            style={{ animationDelay: '0.04s' }}
+          />
+        </span>
+        {isPillHovered && (
+          <span className="relative font-display text-[12px] font-semibold tracking-wide text-[#ECFDF5] tabular-nums whitespace-nowrap">
+            {nowClockText}
+          </span>
+        )}
       </div>
     );
   };
@@ -1345,11 +1533,17 @@ export default function App() {
         onClick={!expanded ? handlePillClick : undefined}
         onPointerDown={!expanded && isMoveMode ? (e) => startWindowDrag(e, true) : undefined}
         style={{
-          width: expanded ? 424 : pillWidth,
-          height: expanded ? panelHeight : 34,
-          borderRadius: expanded ? 28 : 17,
+          width: expanded ? 424 : isMinimized ? 58 : pillWidth,
+          height: expanded ? panelHeight : isMinimized ? 11 : 34,
+          borderRadius: expanded ? 28 : isMinimized ? 6 : 17,
           transformOrigin: anchorOrigin,
-          transform: !expanded && isPillHovered ? 'scale(1.04)' : 'scale(1)',
+          transform: expanded
+            ? 'scale(1)'
+            : isMinimized
+            ? `translateY(${layout.verticalAnchor === 'bottom' ? 4 : -4}px)`
+            : isPillHovered
+            ? 'scale(1.04)'
+            : 'scale(1)',
         }}
         className={`relative text-[#F2FAF6] border backdrop-blur-2xl overflow-hidden ${
           expanded
@@ -1362,24 +1556,36 @@ export default function App() {
                   : `cursor-pointer ${
                       isPillHovered
                         ? 'orbe-shell-closed-hovered'
+                        : isMinimized && isMediaPlayingState
+                        ? 'orbe-shell-closed-surface !border-emerald-400/45 !shadow-[0_0_12px_rgba(16,185,129,0.26)]'
+                        : isMinimized && hasOverdueReminder
+                        ? 'orbe-shell-closed-surface !border-amber-400/40 !shadow-[0_0_10px_rgba(251,191,36,0.2)]'
+                        : isMinimized && isMediaPausedState
+                        ? 'orbe-shell-closed-surface !border-emerald-400/24'
                         : 'orbe-shell-closed-surface'
                     }`
               }`
         }`}
       >
-        {/* Camada 1: Pílula recolhida com fade suave */}
+        {/* Camada 1: Pílula recolhida ou filete minimizado na borda */}
         <div
           aria-hidden={expanded}
           style={{
-            opacity: expanded ? 0 : 1,
-            transform: expanded ? 'scale(0.86)' : 'scale(1)',
+            opacity: expanded || isMinimized ? 0 : 1,
+            transform: expanded
+              ? 'scale(0.86)'
+              : isMinimized
+              ? 'scale(0.75)'
+              : 'scale(1)',
             filter: expanded ? 'blur(3px)' : 'blur(0px)',
             transition: expanded
               ? 'opacity 90ms ease, transform 120ms ease, filter 90ms ease'
-              : 'opacity 180ms ease 90ms, transform 220ms cubic-bezier(0.22, 1, 0.36, 1) 70ms, filter 180ms ease 70ms',
+              : isMinimized
+              ? 'opacity 140ms ease, transform 180ms ease'
+              : 'opacity 180ms ease 60ms, transform 220ms cubic-bezier(0.22, 1, 0.36, 1) 40ms, filter 180ms ease 40ms',
           }}
           className={`absolute inset-0 flex items-center justify-center px-3.5 ${
-            expanded ? 'pointer-events-none' : ''
+            expanded || isMinimized ? 'pointer-events-none' : ''
           }`}
         >
           <div
@@ -1388,6 +1594,60 @@ export default function App() {
           >
             {renderCollapsedContent()}
           </div>
+        </div>
+
+        {/* Filete discreto na borda com indicação colorida de estado */}
+        <div
+          aria-hidden={!isMinimized || expanded}
+          style={{
+            opacity: !expanded && isMinimized ? 1 : 0,
+            transition: !expanded && isMinimized ? 'opacity 180ms ease 60ms' : 'opacity 90ms ease',
+          }}
+          className="pointer-events-none absolute inset-0 flex items-center justify-center gap-1.5"
+        >
+          {isMediaPlayingState ? (
+            <>
+              <span className="inline-flex items-end gap-[2.5px] h-[6px]">
+                <span
+                  className="orbe-eq-bar w-[2.5px] h-[6px] rounded-full bg-emerald-400"
+                  style={{ animationDelay: '0ms', animationDuration: '0.68s' }}
+                />
+                <span
+                  className="orbe-eq-bar w-[2.5px] h-[6px] rounded-full bg-teal-300"
+                  style={{ animationDelay: '160ms', animationDuration: '0.56s' }}
+                />
+                <span
+                  className="orbe-eq-bar w-[2.5px] h-[6px] rounded-full bg-emerald-300"
+                  style={{ animationDelay: '80ms', animationDuration: '0.78s' }}
+                />
+                <span
+                  className="orbe-eq-bar w-[2.5px] h-[6px] rounded-full bg-teal-300"
+                  style={{ animationDelay: '220ms', animationDuration: '0.62s' }}
+                />
+                <span
+                  className="orbe-eq-bar w-[2.5px] h-[6px] rounded-full bg-emerald-400"
+                  style={{ animationDelay: '120ms', animationDuration: '0.72s' }}
+                />
+              </span>
+              {hasOverdueReminder && (
+                <span className="w-[3.5px] h-[3.5px] rounded-full bg-amber-400 animate-pulse shadow-[0_0_6px_rgba(251,191,36,0.9)]" />
+              )}
+            </>
+          ) : hasOverdueReminder ? (
+            <>
+              <span className="w-5 h-[2.5px] rounded-full bg-amber-400 animate-pulse shadow-[0_0_8px_rgba(251,191,36,0.75)]" />
+              {isMediaPausedState && (
+                <span className="w-[3.5px] h-[3.5px] rounded-full bg-emerald-400/80" />
+              )}
+            </>
+          ) : isMediaPausedState ? (
+            <span className="inline-flex items-center gap-1">
+              <span className="w-4 h-[2.5px] rounded-full bg-emerald-400/70 shadow-[0_0_6px_rgba(52,211,153,0.35)]" />
+              <span className="w-[3px] h-[3px] rounded-full bg-emerald-200/70" />
+            </span>
+          ) : (
+            <span className="w-5 h-[2px] rounded-full bg-[#6F877B]/65" />
+          )}
         </div>
 
         {/* Camada 2: Painel expandido em largura fixa ancorada para evitar recortes durante o morphing */}
@@ -1411,40 +1671,76 @@ export default function App() {
           <div className="flex flex-col gap-3">
             {/* Cabeçalho de navegação */}
             <div className="flex items-center justify-between gap-2">
-              {activeTab === 'settings' ? (
+              {visibleTabs.length === 0 ? (
                 <div className="flex items-center gap-2 px-1">
                   <Settings className="w-3.5 h-3.5 text-emerald-400" />
                   <span className="font-display text-sm font-semibold text-[#E2F3EA]">
-                    Configurações
+                    Orbe
                   </span>
                 </div>
               ) : (
-                <div className="flex items-center gap-0.5 bg-[#0B1410]/90 border border-emerald-300/12 p-1 rounded-full">
-                  {(
-                    [
-                      { id: 'media', label: 'Mídia' },
-                      { id: 'focus', label: 'Foco' },
-                      { id: 'reminders', label: 'Lembretes' },
-                      { id: 'clipboard', label: 'Copiados' },
-                      { id: 'notes', label: 'Notas' },
-                    ] as const
-                  ).map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => {
-                        lastMainTabRef.current = tab.id;
-                        setActiveTab(tab.id);
-                      }}
-                      className={`px-2.5 py-1 rounded-full text-[11px] transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                        activeTab === tab.id
-                          ? 'bg-emerald-400 text-[#03170F] font-semibold shadow-[0_2px_10px_rgba(52,211,153,0.28)]'
-                          : 'font-medium text-[#96AFA2] hover:text-[#ECFDF5]'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
+                <div
+                  role="tablist"
+                  aria-label="Guias da Orbe"
+                  className="inline-flex items-center gap-1 bg-[#0B1410]/90 border border-emerald-300/12 p-1 rounded-full"
+                >
+                  {visibleTabs.map((tab) => {
+                    const Icon = tab.icon;
+                    const isActive = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        aria-label={tab.label}
+                        title={tab.label}
+                        onClick={() => setActiveTab(tab.id)}
+                        className={`inline-flex items-center justify-center rounded-full py-1.5 transition-all duration-200 cursor-pointer shrink-0 ${
+                          isActive
+                            ? 'px-3 bg-[#162A21]/90 backdrop-blur-md border border-emerald-400/38 text-[#ECFDF5] shadow-[inset_0_1px_0_rgba(167,243,208,0.16),0_2px_10px_rgba(16,185,129,0.14)]'
+                            : 'px-2.5 border border-transparent text-[#859F92] hover:text-[#ECFDF5] hover:bg-emerald-300/[0.06]'
+                        }`}
+                      >
+                        <span className="relative inline-flex items-center justify-center shrink-0">
+                          <Icon
+                            className={`w-3.5 h-3.5 transition-colors duration-200 ${
+                              isActive ? 'text-emerald-300' : ''
+                            }`}
+                          />
+                          {tab.indicator !== 'none' && (
+                            <span
+                              aria-hidden="true"
+                              className={`absolute -top-0.5 -right-1 w-[5px] h-[5px] rounded-full ring-[1.5px] ${
+                                isActive ? 'ring-[#162A21]' : 'ring-[#0B1410]'
+                              } ${
+                                tab.indicator === 'amber-alert'
+                                  ? 'bg-amber-400 animate-pulse shadow-[0_0_6px_rgba(251,191,36,0.9)]'
+                                  : tab.indicator === 'amber-overdue'
+                                  ? 'bg-amber-400 shadow-[0_0_5px_rgba(251,191,36,0.7)]'
+                                  : tab.indicator === 'emerald-active'
+                                  ? 'bg-emerald-400 animate-pulse shadow-[0_0_6px_rgba(52,211,153,0.9)]'
+                                  : tab.indicator === 'emerald-paused'
+                                  ? 'bg-emerald-400/75'
+                                  : 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.75)]'
+                              }`}
+                            />
+                          )}
+                        </span>
+                        <span
+                          className={`grid transition-[grid-template-columns,opacity,margin] duration-200 ease-out ${
+                            isActive
+                              ? 'grid-cols-[1fr] opacity-100 ml-1.5'
+                              : 'grid-cols-[0fr] opacity-0 ml-0'
+                          }`}
+                        >
+                          <span className="overflow-hidden whitespace-nowrap text-[11px] font-semibold tracking-tight">
+                            {tab.label}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
 
@@ -1458,6 +1754,21 @@ export default function App() {
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
+
+            {visibleTabs.length === 0 && (
+              <div className="py-5 px-3 rounded-[18px] bg-[#101C16]/80 border border-emerald-300/10 flex flex-col items-center gap-3 text-center">
+                <p className="text-xs text-[#9BB3A6] leading-relaxed">
+                  Todas as guias da Orbe estão ocultas nas Configurações.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void bridge.openSettings('interface')}
+                  className="px-3.5 py-1.5 rounded-full bg-emerald-400 text-[#03170F] hover:bg-emerald-300 text-xs font-semibold cursor-pointer transition-colors"
+                >
+                  Abrir Configurações
+                </button>
+              </div>
+            )}
 
             {/* Banner de lembrete disparando */}
             {firingReminder && (
@@ -1493,11 +1804,11 @@ export default function App() {
             )}
 
             {/* Seção Mídia + Brilho */}
-            {activeTab === 'media' && (
+            {visibleTabs.length > 0 && activeTab === 'media' && (
               <div className="flex flex-col gap-2.5">
                 <div className="flex items-center gap-3 p-2.5 rounded-[18px] bg-[#101C16]/85 border border-emerald-300/10">
                   <div className="w-12 h-12 rounded-[12px] bg-[#16271F] border border-emerald-300/12 flex items-center justify-center overflow-hidden shrink-0">
-                    {media.coverDataUrl ? (
+                    {settings.features.media.enabled && media.coverDataUrl ? (
                       <img
                         src={media.coverDataUrl}
                         alt={media.title || 'Capa da mídia'}
@@ -1510,10 +1821,14 @@ export default function App() {
 
                   <div className="flex-1 min-w-0">
                     <div className="font-display text-[15px] font-semibold tracking-[-0.01em] text-[#F4FBF7] truncate">
-                      {media.title || 'Nada tocando'}
+                      {!settings.features.media.enabled
+                        ? 'Monitoramento pausado'
+                        : media.title || 'Nada tocando'}
                     </div>
                     <div className="text-xs text-[#8FA69A] truncate mt-0.5">
-                      {media.title
+                      {!settings.features.media.enabled
+                        ? 'Reative em Configurações · Interface'
+                        : media.title
                         ? media.artist || media.sourceApp || 'Reprodução do Windows'
                         : media.error || 'Abra Spotify, navegador ou outro player'}
                     </div>
@@ -1722,8 +2037,20 @@ export default function App() {
             )}
 
             {/* Seção Foco (Pomodoro Foco ↔ Pausa + Áudio ambiente offline) */}
-            {activeTab === 'focus' && (
+            {visibleTabs.length > 0 && activeTab === 'focus' && (
               <div className="flex flex-col items-center gap-2.5 py-0.5">
+                {!settings.features.focus.enabled && (
+                  <div className="w-full px-3 py-2 rounded-[14px] bg-amber-500/10 border border-amber-400/25 flex items-center justify-between gap-2 text-[11px] text-amber-100">
+                    <span>Foco em segundo plano desativado.</span>
+                    <button
+                      type="button"
+                      onClick={() => void bridge.openSettings('interface')}
+                      className="text-amber-300 hover:text-amber-200 underline cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Configurar
+                    </button>
+                  </div>
+                )}
                 {appState?.focusJustFinished && (
                   <div className="w-full px-3 py-2 rounded-[16px] bg-emerald-500/16 border border-emerald-400/30 flex items-center justify-between gap-2">
                     <span className="text-xs font-medium text-emerald-200">
@@ -1898,13 +2225,14 @@ export default function App() {
                   {focus.status === 'idle' && (
                     <button
                       type="button"
+                      disabled={!settings.features.focus.enabled}
                       onClick={() =>
                         bridge.focusStart(
                           focus.phase === 'break' ? customBreakMin : customFocusMin,
                           focus.phase
                         )
                       }
-                      className="px-4 py-1.5 rounded-full bg-emerald-400 text-[#03170F] text-xs font-semibold hover:bg-emerald-300 shadow-[0_3px_12px_rgba(16,185,129,0.28)] transition-colors cursor-pointer whitespace-nowrap"
+                      className="px-4 py-1.5 rounded-full bg-emerald-400 text-[#03170F] text-xs font-semibold hover:bg-emerald-300 disabled:opacity-40 shadow-[0_3px_12px_rgba(16,185,129,0.28)] transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
                     >
                       {focus.phase === 'break' ? 'Iniciar pausa' : 'Iniciar'}
                     </button>
@@ -1974,10 +2302,10 @@ export default function App() {
                                 void bridge.updateSettings({ ambientSound: item.id });
                               }
                             }}
-                            className={`px-2 py-0.5 rounded-full text-[10px] transition-colors cursor-pointer whitespace-nowrap ${
+                            className={`px-2 py-0.5 rounded-full text-[10px] transition-colors cursor-pointer whitespace-nowrap border ${
                               isSelected
-                                ? 'bg-emerald-400 text-[#03170F] font-semibold'
-                                : 'bg-[#0B1410] text-[#8FA69A] border border-emerald-300/10 hover:text-white'
+                                ? 'bg-[#162A21]/90 border-emerald-400/38 text-emerald-100 font-semibold shadow-[inset_0_1px_0_rgba(167,243,208,0.12)]'
+                                : 'bg-[#0B1410] text-[#8FA69A] border-emerald-300/10 hover:text-white'
                             }`}
                           >
                             {item.label}
@@ -2016,8 +2344,20 @@ export default function App() {
             )}
 
             {/* Seção Lembretes */}
-            {activeTab === 'reminders' && (
+            {visibleTabs.length > 0 && activeTab === 'reminders' && (
               <div className="flex flex-col gap-2.5">
+                {!settings.features.reminders.enabled && (
+                  <div className="px-3 py-1.5 rounded-[12px] bg-amber-500/10 border border-amber-400/20 flex items-center justify-between gap-2 text-[11px] text-amber-100">
+                    <span>Alertas automáticos pausados nas Configurações.</span>
+                    <button
+                      type="button"
+                      onClick={() => void bridge.openSettings('interface')}
+                      className="text-amber-300 hover:text-amber-200 underline cursor-pointer shrink-0"
+                    >
+                      Ativar
+                    </button>
+                  </div>
+                )}
                 {showReminderForm ? (
                   <form
                     onSubmit={handleSaveReminder}
@@ -2236,8 +2576,20 @@ export default function App() {
             )}
 
             {/* Seção Área de Transferência */}
-            {activeTab === 'clipboard' && (
+            {visibleTabs.length > 0 && activeTab === 'clipboard' && (
               <div className="flex flex-col gap-2.5">
+                {!settings.features.clipboard.enabled && (
+                  <div className="px-3 py-1.5 rounded-[12px] bg-amber-500/10 border border-amber-400/20 flex items-center justify-between gap-2 text-[11px] text-amber-100">
+                    <span>Captura automática pausada.</span>
+                    <button
+                      type="button"
+                      onClick={() => void bridge.openSettings('interface')}
+                      className="text-amber-300 hover:text-amber-200 underline cursor-pointer shrink-0"
+                    >
+                      Retomar
+                    </button>
+                  </div>
+                )}
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-xs text-[#8FA69A] tabular-nums">
                     <ClipboardCopy className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
@@ -2345,7 +2697,7 @@ export default function App() {
             )}
 
             {/* Seção Notas Rápidas */}
-            {activeTab === 'notes' && (
+            {visibleTabs.length > 0 && activeTab === 'notes' && (
               <div className="flex flex-col gap-2">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-xs text-[#8FA69A] tabular-nums">
@@ -2451,363 +2803,42 @@ export default function App() {
               </div>
             )}
 
-            {/* Seção Configurações */}
-            {activeTab === 'settings' && (
-              <div className="max-h-[372px] overflow-y-auto ilhinha-scroll pr-0.5 flex flex-col gap-2 text-xs">
-                <label className="flex items-center justify-between px-3 py-1.5 rounded-[14px] bg-[#101C16]/75 border border-emerald-300/[0.07] cursor-pointer">
-                  <span className="text-[#D8EAE0]">Expandir ao passar o mouse</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.autoExpandOnHover}
-                    onChange={(e) =>
-                      bridge.updateSettings({ autoExpandOnHover: e.target.checked })
-                    }
-                    className="accent-emerald-400 w-3.5 h-3.5"
-                  />
-                </label>
-
-                <label className="flex items-center justify-between px-3 py-1.5 rounded-[14px] bg-[#101C16]/75 border border-emerald-300/[0.07] cursor-pointer">
-                  <span className="text-[#D8EAE0]">Esconder em apps em tela cheia</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.hideInFullscreen}
-                    onChange={(e) =>
-                      bridge.updateSettings({ hideInFullscreen: e.target.checked })
-                    }
-                    className="accent-emerald-400 w-3.5 h-3.5"
-                  />
-                </label>
-
-                <label className="flex items-center justify-between px-3 py-1.5 rounded-[14px] bg-[#101C16]/75 border border-emerald-300/[0.07] cursor-pointer">
-                  <span className="text-[#D8EAE0]">Iniciar com o Windows</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.launchAtStartup}
-                    onChange={(e) =>
-                      bridge.updateSettings({ launchAtStartup: e.target.checked })
-                    }
-                    className="accent-emerald-400 w-3.5 h-3.5"
-                  />
-                </label>
-
-                <label className="flex items-center justify-between px-3 py-1.5 rounded-[14px] bg-[#101C16]/75 border border-emerald-300/[0.07] cursor-pointer">
-                  <span className="text-[#D8EAE0]">Mostrar monitor do PC (CPU e RAM)</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.showPcMonitor}
-                    onChange={(e) =>
-                      bridge.updateSettings({ showPcMonitor: e.target.checked })
-                    }
-                    className="accent-emerald-400 w-3.5 h-3.5"
-                  />
-                </label>
-
-                <div className="grid grid-cols-2 gap-1.5">
-                  <label className="flex items-center justify-between px-2.5 py-1.5 rounded-[14px] bg-[#101C16]/75 border border-emerald-300/[0.07] cursor-pointer">
-                    <span className="text-[#D8EAE0]">Som nos alertas</span>
-                    <input
-                      type="checkbox"
-                      checked={settings.soundEnabled}
-                      onChange={(e) =>
-                        bridge.updateSettings({ soundEnabled: e.target.checked })
-                      }
-                      className="accent-emerald-400 w-3.5 h-3.5"
-                    />
-                  </label>
-
-                  <div className="flex items-center justify-between px-2.5 py-1.5 rounded-[14px] bg-[#101C16]/75 border border-emerald-300/[0.07]">
-                    <span className="text-[#D8EAE0]">Foco / Pausa</span>
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="number"
-                        min={1}
-                        max={180}
-                        value={settings.focusDefaultMinutes}
-                        onFocus={() => setIsEditingInput(true)}
-                        onBlur={() => setIsEditingInput(false)}
-                        onChange={(e) => {
-                          const val = Number(e.target.value);
-                          if (Number.isFinite(val) && val >= 1 && val <= 180) {
-                            bridge.updateSettings({ focusDefaultMinutes: val });
-                          }
-                        }}
-                        aria-label="Foco padrão em minutos"
-                        className="w-10 px-1 py-0.5 rounded-[8px] bg-[#070D0A]/85 border border-emerald-300/15 text-right text-[#F2FAF6] tabular-nums focus:outline-none focus:border-emerald-400/60"
-                      />
-                      <span className="text-[#7E968A]">/</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={60}
-                        value={settings.focusBreakMinutes}
-                        onFocus={() => setIsEditingInput(true)}
-                        onBlur={() => setIsEditingInput(false)}
-                        onChange={(e) => {
-                          const val = Number(e.target.value);
-                          if (Number.isFinite(val) && val >= 1 && val <= 60) {
-                            bridge.updateSettings({ focusBreakMinutes: val });
-                          }
-                        }}
-                        aria-label="Pausa padrão em minutos"
-                        className="w-9 px-1 py-0.5 rounded-[8px] bg-[#070D0A]/85 border border-emerald-300/15 text-right text-[#F2FAF6] tabular-nums focus:outline-none focus:border-emerald-400/60"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Toque dos alertas */}
-                <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-[14px] bg-[#101C16]/75 border border-emerald-300/[0.07]">
-                  <span className="text-[#D8EAE0] whitespace-nowrap">Toque do alarme</span>
-                  <div className="flex items-center gap-1">
-                    {(
-                      [
-                        { id: 'soft', label: 'Suave' },
-                        { id: 'chime', label: 'Cristal' },
-                        { id: 'bell', label: 'Sino' },
-                      ] as const
-                    ).map((tone) => (
-                      <button
-                        key={tone.id}
-                        type="button"
-                        onClick={() => {
-                          playShortSound('focus', tone.id);
-                          void bridge.updateSettings({
-                            focusAlertTone: tone.id,
-                            reminderAlertTone: tone.id,
-                          });
-                        }}
-                        className={`px-2 py-0.5 rounded-full text-[11px] transition-colors cursor-pointer whitespace-nowrap ${
-                          settings.focusAlertTone === tone.id
-                            ? 'bg-emerald-400 text-[#03170F] font-semibold'
-                            : 'bg-[#0B1410] text-[#8FA69A] border border-emerald-300/10 hover:text-white'
-                        }`}
-                      >
-                        {tone.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Atalho global de teclado */}
-                <div className="p-2.5 rounded-[18px] bg-[#101C16]/85 border border-emerald-300/10 flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-display text-xs font-medium text-[#E2F3EA] flex items-center gap-1.5 whitespace-nowrap">
-                      <Keyboard className="w-3.5 h-3.5 text-emerald-400" />
-                      Atalho global
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setIsRecordingShortcut((v) => !v)}
-                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                        isRecordingShortcut
-                          ? 'bg-amber-400 text-[#1F1202] font-semibold'
-                          : 'bg-[#0B1410] text-emerald-200 border border-emerald-400/25 hover:bg-emerald-400/15'
-                      }`}
-                    >
-                      {isRecordingShortcut
-                        ? 'Pressione teclas...'
-                        : settings.globalShortcut || 'Gravar atalho'}
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-4 gap-1">
-                    {[
-                      { accel: 'Alt+Space', label: 'Alt+Espaço' },
-                      { accel: 'Ctrl+Shift+Space', label: 'Ctrl+Shift' },
-                      { accel: 'Ctrl+Alt+O', label: 'Ctrl+Alt+O' },
-                      { accel: '', label: 'Off' },
-                    ].map((preset) => (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() => {
-                          setIsRecordingShortcut(false);
-                          void bridge.updateSettings({ globalShortcut: preset.accel });
-                        }}
-                        className={`py-1 px-1 rounded-[10px] text-[10px] transition-colors cursor-pointer whitespace-nowrap truncate ${
-                          settings.globalShortcut === preset.accel
-                            ? 'bg-emerald-400 text-[#03170F] font-semibold'
-                            : 'bg-[#0B1410] text-[#98B0A3] border border-emerald-300/8 hover:text-white'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
-                  {appState?.shortcutError && (
-                    <p className="text-[10px] text-amber-300 leading-snug">
-                      {appState.shortcutError}
-                    </p>
-                  )}
-                </div>
-
-                {/* Posicionamento da ilha */}
-                <div className="p-2.5 rounded-[18px] bg-[#101C16]/85 border border-emerald-300/10 flex flex-col gap-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="font-display text-xs font-medium text-[#E2F3EA] whitespace-nowrap">
-                        Posição na tela
-                      </span>
-                      {settings.position.mode === 'manual' && (
-                        <span className="text-[10px] text-emerald-300/80 whitespace-nowrap">
-                          · {currentAnchorX === 'center' ? 'Centro' : 'Manual'}
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setStraightAxisLock((v) => !v)}
-                        title="Mantém o alinhamento reto (ex: centro) ao arrastar para baixo ou para cima"
-                        className={`px-2 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                          straightAxisLock
-                            ? 'bg-emerald-400/18 text-emerald-200 border border-emerald-400/35'
-                            : 'bg-[#0B1410] text-[#8FA69A] border border-emerald-300/10 hover:text-white'
-                        }`}
-                      >
-                        Eixo reto
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsEditingInput(false);
-                          setExpanded(false);
-                          setPinned(false);
-                          setIsMoveMode(true);
-                        }}
-                        className="px-2.5 py-1 rounded-full bg-emerald-400/15 hover:bg-emerald-400/25 border border-emerald-400/25 text-[11px] font-medium text-emerald-200 flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
-                      >
-                        <Move className="w-3 h-3" />
-                        Arrastar
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {POSITION_PRESETS.map((preset) => {
-                      const isActive =
-                        settings.position.mode === 'preset' &&
-                        settings.position.preset === preset.id;
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() => bridge.setPositionPreset(preset.id)}
-                          className={`py-1 px-1.5 rounded-[11px] text-[11px] transition-colors cursor-pointer whitespace-nowrap ${
-                            isActive
-                              ? 'bg-emerald-400 text-[#03170F] font-semibold shadow-[0_2px_8px_rgba(52,211,153,0.22)]'
-                              : 'font-medium bg-[#0B1410] text-[#98B0A3] border border-emerald-300/8 hover:border-emerald-300/24 hover:text-white'
-                          }`}
-                        >
-                          {preset.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2 pt-0.5">
-                    <label className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-[11px] bg-[#070D0A]/80 border border-emerald-300/12 focus-within:border-emerald-400/55">
-                      <span className="text-[11px] text-[#8FA69A] whitespace-nowrap">
-                        {currentAnchorX === 'center'
-                          ? 'X (Centro)'
-                          : currentAnchorX === 'left'
-                          ? 'X (Esq)'
-                          : currentAnchorX === 'right'
-                          ? 'X (Dir)'
-                          : 'X (px)'}
-                      </span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={layout.maxX}
-                        value={manualXDraft}
-                        onFocus={() => setIsEditingInput(true)}
-                        onBlur={() => {
-                          setIsEditingInput(false);
-                          if (currentAnchorX === 'custom' || Number(manualXDraft) !== layout.resolvedX) {
-                            commitDraftCoordinates(manualXDraft, manualYDraft, 'custom');
-                          }
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            commitDraftCoordinates(manualXDraft, manualYDraft, 'custom');
-                          }
-                        }}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          setManualXDraft(raw);
-                          const val = Number(raw);
-                          if (raw !== '' && Number.isFinite(val)) {
-                            const clamped = Math.min(
-                              layout.maxX,
-                              Math.max(0, Math.round(val))
-                            );
-                            void bridge.commitManualPosition(clamped, layout.resolvedY, 'custom');
-                          }
-                        }}
-                        aria-label="Posição horizontal X em pixels"
-                        className="w-14 bg-transparent text-right text-[11px] text-[#F2FAF6] tabular-nums focus:outline-none"
-                      />
-                    </label>
-
-                    <label className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-[11px] bg-[#070D0A]/80 border border-emerald-300/12 focus-within:border-emerald-400/55">
-                      <span className="text-[11px] text-[#8FA69A] whitespace-nowrap">Y (px)</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={layout.maxY}
-                        value={manualYDraft}
-                        onFocus={() => setIsEditingInput(true)}
-                        onBlur={() => {
-                          setIsEditingInput(false);
-                          commitDraftCoordinates(manualXDraft, manualYDraft);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            commitDraftCoordinates(manualXDraft, manualYDraft);
-                          }
-                        }}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          setManualYDraft(raw);
-                          const val = Number(raw);
-                          if (raw !== '' && Number.isFinite(val)) {
-                            const clamped = Math.min(
-                              layout.maxY,
-                              Math.max(0, Math.round(val))
-                            );
-                            void bridge.commitManualPosition(
-                              layout.resolvedX,
-                              clamped,
-                              currentAnchorX
-                            );
-                          }
-                        }}
-                        aria-label="Posição vertical Y em pixels"
-                        className="w-16 bg-transparent text-right text-[11px] text-[#F2FAF6] tabular-nums focus:outline-none"
-                      />
-                    </label>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between pt-0.5">
-                  <span className="text-[11px] text-[#7D9589] flex items-center gap-1.5">
-                    <Settings className="w-3 h-3 text-emerald-400/70" />
-                    Salvo localmente
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => bridge.quitApp()}
-                    className="px-3 py-1.5 rounded-full bg-white/[0.06] border border-emerald-300/10 hover:bg-red-500/20 hover:border-red-400/30 text-[#C8DED2] hover:text-red-200 transition-colors flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Power className="w-3.5 h-3.5" />
-                    Sair do Orbe
-                  </button>
-                </div>
-              </div>
-            )}
           </div>
         </div>
       </div>
+
+      {/* Acesso à Central de Configurações independente no modo de pré-visualização web */}
+      {!bridge.isElectron && !showPreviewSettings && (
+        <button
+          type="button"
+          onClick={() => setShowPreviewSettings(true)}
+          className="fixed bottom-5 right-5 z-30 px-4 py-2.5 rounded-xl bg-[#0D1712] border border-emerald-300/22 hover:border-emerald-300/45 text-xs font-medium text-[#E2F3EA] hover:text-white flex items-center gap-2 shadow-xl transition-colors cursor-pointer"
+        >
+          <Settings className="w-4 h-4 text-emerald-400" />
+          Central de Configurações
+        </button>
+      )}
+
+      {!bridge.isElectron && showPreviewSettings && appState && (
+        <div className="fixed inset-0 z-40 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-[960px] max-w-[96vw] h-[660px] max-h-[92vh] rounded-2xl border border-emerald-300/20 overflow-hidden shadow-2xl">
+            <SettingsCenter
+              bridge={bridge}
+              appState={appState}
+              initialCategory={previewSettingsCategory}
+              mode="preview"
+              onClosePreview={() => setShowPreviewSettings(false)}
+              onStartMovePreview={() => {
+                setShowPreviewSettings(false);
+                setExpanded(false);
+                setPinned(false);
+                setIsMoveMode(true);
+              }}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
+

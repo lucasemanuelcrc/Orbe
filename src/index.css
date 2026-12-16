@@ -191,7 +191,8 @@ input[type="range"].orbe-slider::-webkit-slider-thumb:hover {
 
 @media (prefers-reduced-motion: reduce) {
   .animate-orbe-marquee,
-  .orbe-eye {
+  .orbe-eye,
+  .orbe-eq-bar {
     animation: none;
   }
   .ilhinha-shell-open,
@@ -199,3 +200,30 @@ input[type="range"].orbe-slider::-webkit-slider-thumb:hover {
     transition-duration: 0.01ms !important;
   }
 }
+
+@keyframes orbe-eq {
+  0%,
+  100% {
+    transform: scaleY(0.32);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+.orbe-eq-bar {
+  transform-origin: bottom;
+  animation: orbe-eq 0.9s ease-in-out infinite;
+}
+
+.orbe-drag-region {
+  -webkit-app-region: drag;
+}
+
+.orbe-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+

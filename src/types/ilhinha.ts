@@ -1,4 +1,37 @@
-export type PanelTab = 'media' | 'focus' | 'reminders' | 'clipboard' | 'notes' | 'settings';
+export type MainPanelTab = 'media' | 'focus' | 'reminders' | 'clipboard' | 'notes';
+export type PanelTab = MainPanelTab | 'settings';
+
+export type SettingsCategory =
+  | 'general'
+  | 'interface'
+  | 'appearance'
+  | 'positioning'
+  | 'animations'
+  | 'notifications'
+  | 'shortcuts'
+  | 'account';
+
+export interface FeatureSettings {
+  media: {
+    visible: boolean;
+    enabled: boolean;
+  };
+  focus: {
+    visible: boolean;
+    enabled: boolean;
+  };
+  reminders: {
+    visible: boolean;
+    enabled: boolean;
+  };
+  clipboard: {
+    visible: boolean;
+    enabled: boolean;
+  };
+  notes: {
+    visible: boolean;
+  };
+}
 
 export type ReminderRepeat = 'none' | 'daily' | 'weekdays';
 
@@ -38,6 +71,7 @@ export interface IslandLayoutInfo {
 
 export interface AppSettings {
   autoExpandOnHover: boolean;
+  autoMinimizeIdle: boolean;
   hideInFullscreen: boolean;
   focusDefaultMinutes: number;
   focusBreakMinutes: number;
@@ -50,6 +84,8 @@ export interface AppSettings {
   globalShortcut: string;
   launchAtStartup: boolean;
   showPcMonitor: boolean;
+  straightAxisLock: boolean;
+  features: FeatureSettings;
   position: IslandPositionConfig;
 }
 
@@ -141,22 +177,33 @@ export interface AppStateSnapshot {
 }
 
 export interface IslandCommand {
-  type: 'expand' | 'collapse' | 'open-tab' | 'play-sound';
+  type: 'expand' | 'collapse' | 'open-tab' | 'play-sound' | 'start-move-mode';
   tab?: PanelTab;
   soundKind?: 'focus' | 'reminder';
   soundTone?: AlertTone;
 }
+
+export type PartialAppSettings = Partial<Omit<AppSettings, 'features'>> & {
+  features?: {
+    [K in keyof FeatureSettings]?: Partial<FeatureSettings[K]>;
+  };
+};
 
 export interface IlhinhaAPI {
   isElectron: boolean;
   getState: () => Promise<AppStateSnapshot>;
   onStateChange: (cb: (state: AppStateSnapshot) => void) => () => void;
   onCommand: (cb: (cmd: IslandCommand) => void) => () => void;
+  onSettingsNavigate?: (cb: (category: SettingsCategory) => void) => () => void;
   setMouseIgnore: (ignore: boolean) => void;
   setExpandedState: (expanded: boolean) => void;
   setPillWidth: (width: number) => void;
   setDraggingWindow: (dragging: boolean) => void;
-  updateSettings: (partial: Partial<AppSettings>) => Promise<AppStateSnapshot>;
+  updateSettings: (partial: PartialAppSettings) => Promise<AppStateSnapshot>;
+  resetSettings: () => Promise<AppStateSnapshot>;
+  openSettings: (category?: SettingsCategory) => Promise<void>;
+  startMoveMode: () => Promise<void>;
+  settingsWindowAction: (action: 'minimize' | 'maximize' | 'close') => void;
   setPositionPreset: (preset: PositionPreset) => Promise<AppStateSnapshot>;
   previewManualPosition: (x: number, y: number, anchorX?: PositionAnchorX) => void;
   commitManualPosition: (x: number, y: number, anchorX?: PositionAnchorX) => Promise<AppStateSnapshot>;

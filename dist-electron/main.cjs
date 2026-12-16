@@ -28,6 +28,7 @@ const VALID_PRESETS = [
     'bottom-right',
 ];
 let mainWindow = null;
+let settingsWindow = null;
 let tray = null;
 let isQuitting = false;
 let isExpanded = false;
@@ -53,6 +54,7 @@ let lastPillScreenRect = {
 let persisted = {
     settings: {
         autoExpandOnHover: false,
+        autoMinimizeIdle: true,
         hideInFullscreen: true,
         focusDefaultMinutes: 25,
         focusBreakMinutes: 5,
@@ -65,6 +67,14 @@ let persisted = {
         globalShortcut: 'Alt+Space',
         launchAtStartup: false,
         showPcMonitor: false,
+        straightAxisLock: true,
+        features: {
+            media: { visible: true, enabled: true },
+            focus: { visible: true, enabled: true },
+            reminders: { visible: true, enabled: true },
+            clipboard: { visible: true, enabled: true },
+            notes: { visible: true },
+        },
         position: {
             mode: 'preset',
             preset: 'top-center',
@@ -208,6 +218,13 @@ function getSnapshot() {
     return {
         settings: {
             ...persisted.settings,
+            features: {
+                media: { ...persisted.settings.features.media },
+                focus: { ...persisted.settings.features.focus },
+                reminders: { ...persisted.settings.features.reminders },
+                clipboard: { ...persisted.settings.features.clipboard },
+                notes: { ...persisted.settings.features.notes },
+            },
             position: { ...persisted.settings.position },
         },
         focus: { ...persisted.focus },
@@ -221,13 +238,49 @@ function getSnapshot() {
     };
 }
 function broadcastState() {
+    const snapshot = getSnapshot();
     if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('app:state-changed', getSnapshot());
+        mainWindow.webContents.send('app:state-changed', snapshot);
+    }
+    if (settingsWindow && !settingsWindow.isDestroyed()) {
+        settingsWindow.webContents.send('app:state-changed', snapshot);
+    }
+}
+function emptyMediaState() {
+    return {
+        available: (0, powershell_cjs_1.isWindows)(),
+        playing: false,
+        status: 'None',
+        title: '',
+        artist: '',
+        album: '',
+        coverDataUrl: null,
+        sourceApp: '',
+    };
+}
+function pushMediaState(mediaState) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('media:updated', mediaState);
+    }
+}
+function syncMediaMonitoring(enabled) {
+    if (enabled) {
+        (0, media_cjs_1.startMediaService)((mediaState) => {
+            if (persisted.settings.features.media.enabled) {
+                pushMediaState(mediaState);
+            }
+        });
+        pushMediaState((0, media_cjs_1.getCurrentMediaState)());
+    }
+    else {
+        (0, media_cjs_1.stopMediaService)();
+        pushMediaState(emptyMediaState());
     }
 }
 function sendIslandCommand(cmd) {
     if (mainWindow && !mainWindow.isDestroyed()) {
-        if (hiddenByFullscreen && (cmd.type === 'expand' || cmd.type === 'open-tab')) {
+        if (hiddenByFullscreen &&
+            (cmd.type === 'expand' || cmd.type === 'open-tab' || cmd.type === 'start-move-mode')) {
             hiddenByFullscreen = false;
             mainWindow.showInactive();
         }
@@ -284,10 +337,10 @@ function applyLoginItemSetting(enabled) {
 function applyWindowPosition(_positionOnly = false, useDragLock = false) {
     const geom = computeLayoutGeometry(undefined, useDragLock);
     lastPillScreenRect = {
-        left: geom.pillScreenX - 4,
-        right: geom.pillScreenX + geom.pillW + 4,
-        top: geom.pillScreenY - 4,
-        bottom: geom.pillScreenY + PILL_H + 4,
+        left: geom.pillScreenX - 8,
+        right: geom.pillScreenX + geom.pillW + 8,
+        top: geom.pillScreenY - 12,
+        bottom: geom.pillScreenY + PILL_H + 12,
     };
     if (!mainWindow || mainWindow.isDestroyed())
         return;
@@ -301,10 +354,10 @@ function applyWindowPosition(_positionOnly = false, useDragLock = false) {
 function createWindow() {
     const geom = computeLayoutGeometry();
     lastPillScreenRect = {
-        left: geom.pillScreenX - 4,
-        right: geom.pillScreenX + geom.pillW + 4,
-        top: geom.pillScreenY - 4,
-        bottom: geom.pillScreenY + PILL_H + 4,
+        left: geom.pillScreenX - 8,
+        right: geom.pillScreenX + geom.pillW + 8,
+        top: geom.pillScreenY - 12,
+        bottom: geom.pillScreenY + PILL_H + 12,
     };
     mainWindow = new electron_1.BrowserWindow({
         width: WIN_WIDTH,
@@ -370,6 +423,67 @@ function createWindow() {
         mainWindow.loadFile(path_1.default.join(electron_1.app.getAppPath(), 'dist', 'index.html'));
     }
 }
+function openSettingsWindow(category) {
+    if (settingsWindow && !settingsWindow.isDestroyed()) {
+        if (settingsWindow.isMinimized()) {
+            settingsWindow.restore();
+        }
+        settingsWindow.show();
+        settingsWindow.focus();
+        if (category) {
+            settingsWindow.webContents.send('settings:navigate', category);
+        }
+        return;
+    }
+    const iconPath = (0, powershell_cjs_1.resolveResourceAsset)('icon.png');
+    settingsWindow = new electron_1.BrowserWindow({
+        width: 960,
+        height: 660,
+        minWidth: 780,
+        minHeight: 540,
+        frame: false,
+        backgroundColor: '#060A08',
+        title: 'Orbe — Configurações',
+        icon: iconPath,
+        autoHideMenuBar: true,
+        show: false,
+        webPreferences: {
+            preload: path_1.default.join(__dirname, 'preload.cjs'),
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+        },
+    });
+    settingsWindow.once('ready-to-show', () => {
+        if (settingsWindow && !settingsWindow.isDestroyed()) {
+            settingsWindow.show();
+            settingsWindow.focus();
+            if (category) {
+                settingsWindow.webContents.send('settings:navigate', category);
+            }
+        }
+    });
+    settingsWindow.on('closed', () => {
+        settingsWindow = null;
+    });
+    const query = { window: 'settings' };
+    if (category) {
+        query.section = category;
+    }
+    if (!electron_1.app.isPackaged && process.env.VITE_DEV_SERVER_URL !== 'false') {
+        const devUrl = process.env.VITE_DEV_SERVER_URL || 'http://127.0.0.1:3000';
+        const urlObj = new URL(devUrl);
+        urlObj.searchParams.set('window', 'settings');
+        if (category)
+            urlObj.searchParams.set('section', category);
+        settingsWindow.loadURL(urlObj.toString()).catch(() => {
+            settingsWindow?.loadFile(path_1.default.join(electron_1.app.getAppPath(), 'dist', 'index.html'), { query });
+        });
+    }
+    else {
+        settingsWindow.loadFile(path_1.default.join(electron_1.app.getAppPath(), 'dist', 'index.html'), { query });
+    }
+}
 function createTray() {
     const iconPath = (0, powershell_cjs_1.resolveResourceAsset)('icon.png');
     let image = electron_1.nativeImage.createFromPath(iconPath);
@@ -397,18 +511,7 @@ function createTray() {
         {
             label: 'Configurações',
             click: () => {
-                if (mainWindow && !mainWindow.isDestroyed()) {
-                    suppressBlurUntil = Date.now() + 350;
-                    hiddenByFullscreen = false;
-                    mainWindow.show();
-                    mainWindow.focus();
-                    sendIslandCommand({ type: 'open-tab', tab: 'settings' });
-                    setTimeout(() => {
-                        if (mainWindow && !mainWindow.isDestroyed()) {
-                            mainWindow.focus();
-                        }
-                    }, 60);
-                }
+                openSettingsWindow();
             },
         },
         { type: 'separator' },
@@ -633,7 +736,9 @@ function startScheduler() {
             return;
         const now = Date.now();
         let changed = false;
-        if (persisted.focus.status === 'running' && persisted.focus.endTimeMs !== null) {
+        if (persisted.settings.features.focus.enabled &&
+            persisted.focus.status === 'running' &&
+            persisted.focus.endTimeMs !== null) {
             const remaining = Math.max(0, Math.ceil((persisted.focus.endTimeMs - now) / 1000));
             if (remaining <= 0) {
                 const notice = advanceCompletedFocusPhase(now);
@@ -646,7 +751,7 @@ function startScheduler() {
                 changed = true;
             }
         }
-        if (!firingReminderId) {
+        if (persisted.settings.features.reminders.enabled && !firingReminderId) {
             const due = persisted.reminders.find((r) => {
                 if (r.completedAtMs !== null || r.overdue)
                     return false;
@@ -681,6 +786,7 @@ function startClipboardWatcher() {
     if (clipboardTimer)
         clearInterval(clipboardTimer);
     let clipboardPollBusy = false;
+    let wasEnabled = persisted.settings.features.clipboard.enabled;
     void Promise.resolve(electron_1.clipboard.readText())
         .then((initial) => {
         lastObservedClipboardText = initial || '';
@@ -691,9 +797,19 @@ function startClipboardWatcher() {
     clipboardTimer = setInterval(async () => {
         if (isQuitting || clipboardPollBusy)
             return;
+        const isEnabled = persisted.settings.features.clipboard.enabled;
+        if (!isEnabled) {
+            wasEnabled = false;
+            return;
+        }
         clipboardPollBusy = true;
         try {
             const raw = (await electron_1.clipboard.readText()) || '';
+            if (!wasEnabled) {
+                wasEnabled = true;
+                lastObservedClipboardText = raw;
+                return;
+            }
             if (!raw.trim() || raw === lastObservedClipboardText)
                 return;
             lastObservedClipboardText = raw;
@@ -895,11 +1011,67 @@ function registerBaseIpc() {
         electron_1.app.quit();
     });
     electron_1.ipcMain.handle('app:get-state', () => getSnapshot());
+    electron_1.ipcMain.handle('settings:open', (_event, category) => {
+        openSettingsWindow(category);
+    });
+    electron_1.ipcMain.on('settings-window:action', (_event, action) => {
+        if (!settingsWindow || settingsWindow.isDestroyed())
+            return;
+        if (action === 'minimize') {
+            settingsWindow.minimize();
+        }
+        else if (action === 'maximize') {
+            if (settingsWindow.isMaximized()) {
+                settingsWindow.unmaximize();
+            }
+            else {
+                settingsWindow.maximize();
+            }
+        }
+        else if (action === 'close') {
+            settingsWindow.close();
+        }
+    });
+    electron_1.ipcMain.handle('island:start-move', () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            hiddenByFullscreen = false;
+            mainWindow.show();
+            sendIslandCommand({ type: 'start-move-mode' });
+        }
+    });
+    electron_1.ipcMain.handle('settings:reset', () => {
+        const prevShortcut = persisted.settings.globalShortcut;
+        const prevStartup = persisted.settings.launchAtStartup;
+        const prevMediaEnabled = persisted.settings.features.media.enabled;
+        persisted.settings = (0, storage_cjs_1.createDefaultSettings)();
+        if (persisted.settings.globalShortcut !== prevShortcut) {
+            applyGlobalShortcut(persisted.settings.globalShortcut);
+        }
+        if (persisted.settings.launchAtStartup !== prevStartup) {
+            applyLoginItemSetting(persisted.settings.launchAtStartup);
+        }
+        if (persisted.settings.features.media.enabled !== prevMediaEnabled) {
+            syncMediaMonitoring(persisted.settings.features.media.enabled);
+        }
+        if (persisted.focus.status === 'idle') {
+            const phaseSec = (persisted.focus.phase === 'break'
+                ? persisted.settings.focusBreakMinutes
+                : persisted.settings.focusDefaultMinutes) * 60;
+            persisted.focus.durationSeconds = phaseSec;
+            persisted.focus.remainingSeconds = phaseSec;
+        }
+        applyWindowPosition();
+        (0, storage_cjs_1.savePersistedData)(persisted);
+        broadcastState();
+        return getSnapshot();
+    });
     electron_1.ipcMain.handle('settings:update', (_event, partial) => {
-        const nextFocusMin = typeof partial.focusDefaultMinutes === 'number' && Number.isFinite(partial.focusDefaultMinutes)
+        const nextFocusMin = typeof partial.focusDefaultMinutes === 'number' &&
+            Number.isFinite(partial.focusDefaultMinutes)
             ? Math.min(180, Math.max(1, Math.round(partial.focusDefaultMinutes)))
             : persisted.settings.focusDefaultMinutes;
-        const nextBreakMin = typeof partial.focusBreakMinutes === 'number' && Number.isFinite(partial.focusBreakMinutes)
+        const nextBreakMin = typeof partial.focusBreakMinutes === 'number' &&
+            Number.isFinite(partial.focusBreakMinutes)
             ? Math.min(60, Math.max(1, Math.round(partial.focusBreakMinutes)))
             : persisted.settings.focusBreakMinutes;
         const nextFocusTone = typeof partial.focusAlertTone === 'string' &&
@@ -925,10 +1097,56 @@ function registerBaseIpc() {
         const nextStartup = typeof partial.launchAtStartup === 'boolean'
             ? partial.launchAtStartup
             : persisted.settings.launchAtStartup;
+        const prevFeatures = persisted.settings.features;
+        const partialFeatures = partial.features;
+        const nextFeatures = partialFeatures
+            ? {
+                media: {
+                    visible: typeof partialFeatures.media?.visible === 'boolean'
+                        ? partialFeatures.media.visible
+                        : prevFeatures.media.visible,
+                    enabled: typeof partialFeatures.media?.enabled === 'boolean'
+                        ? partialFeatures.media.enabled
+                        : prevFeatures.media.enabled,
+                },
+                focus: {
+                    visible: typeof partialFeatures.focus?.visible === 'boolean'
+                        ? partialFeatures.focus.visible
+                        : prevFeatures.focus.visible,
+                    enabled: typeof partialFeatures.focus?.enabled === 'boolean'
+                        ? partialFeatures.focus.enabled
+                        : prevFeatures.focus.enabled,
+                },
+                reminders: {
+                    visible: typeof partialFeatures.reminders?.visible === 'boolean'
+                        ? partialFeatures.reminders.visible
+                        : prevFeatures.reminders.visible,
+                    enabled: typeof partialFeatures.reminders?.enabled === 'boolean'
+                        ? partialFeatures.reminders.enabled
+                        : prevFeatures.reminders.enabled,
+                },
+                clipboard: {
+                    visible: typeof partialFeatures.clipboard?.visible === 'boolean'
+                        ? partialFeatures.clipboard.visible
+                        : prevFeatures.clipboard.visible,
+                    enabled: typeof partialFeatures.clipboard?.enabled === 'boolean'
+                        ? partialFeatures.clipboard.enabled
+                        : prevFeatures.clipboard.enabled,
+                },
+                notes: {
+                    visible: typeof partialFeatures.notes?.visible === 'boolean'
+                        ? partialFeatures.notes.visible
+                        : prevFeatures.notes.visible,
+                },
+            }
+            : prevFeatures;
         persisted.settings = {
             autoExpandOnHover: typeof partial.autoExpandOnHover === 'boolean'
                 ? partial.autoExpandOnHover
                 : persisted.settings.autoExpandOnHover,
+            autoMinimizeIdle: typeof partial.autoMinimizeIdle === 'boolean'
+                ? partial.autoMinimizeIdle
+                : persisted.settings.autoMinimizeIdle,
             hideInFullscreen: typeof partial.hideInFullscreen === 'boolean'
                 ? partial.hideInFullscreen
                 : persisted.settings.hideInFullscreen,
@@ -949,6 +1167,10 @@ function registerBaseIpc() {
             showPcMonitor: typeof partial.showPcMonitor === 'boolean'
                 ? partial.showPcMonitor
                 : persisted.settings.showPcMonitor,
+            straightAxisLock: typeof partial.straightAxisLock === 'boolean'
+                ? partial.straightAxisLock
+                : persisted.settings.straightAxisLock,
+            features: nextFeatures,
             position: persisted.settings.position,
         };
         if (nextShortcut !== prevShortcut) {
@@ -956,6 +1178,23 @@ function registerBaseIpc() {
         }
         if (nextStartup !== prevStartup) {
             applyLoginItemSetting(nextStartup);
+        }
+        if (nextFeatures.media.enabled !== prevFeatures.media.enabled) {
+            syncMediaMonitoring(nextFeatures.media.enabled);
+        }
+        if (!nextFeatures.focus.enabled && persisted.focus.status === 'running') {
+            const rem = persisted.focus.endTimeMs !== null
+                ? Math.max(1, Math.ceil((persisted.focus.endTimeMs - Date.now()) / 1000))
+                : persisted.focus.remainingSeconds;
+            persisted.focus = {
+                ...persisted.focus,
+                status: 'paused',
+                remainingSeconds: rem,
+                endTimeMs: null,
+            };
+        }
+        if (!nextFeatures.reminders.enabled && firingReminderId) {
+            firingReminderId = null;
         }
         if (persisted.focus.status === 'idle') {
             const phaseSec = (persisted.focus.phase === 'break' ? nextBreakMin : nextFocusMin) * 60;
@@ -966,7 +1205,7 @@ function registerBaseIpc() {
         broadcastState();
         return getSnapshot();
     });
-    electron_1.ipcMain.handle('media:get', () => (0, media_cjs_1.getCurrentMediaState)());
+    electron_1.ipcMain.handle('media:get', () => persisted.settings.features.media.enabled ? (0, media_cjs_1.getCurrentMediaState)() : emptyMediaState());
     electron_1.ipcMain.handle('media:action', async (_event, action) => {
         if (action === 'playpause' || action === 'next' || action === 'previous') {
             (0, media_cjs_1.sendMediaAction)(action);
@@ -1260,11 +1499,9 @@ else {
         registerBaseIpc();
         createWindow();
         createTray();
-        (0, media_cjs_1.startMediaService)((mediaState) => {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-                mainWindow.webContents.send('media:updated', mediaState);
-            }
-        });
+        if (persisted.settings.features.media.enabled) {
+            syncMediaMonitoring(true);
+        }
         (0, brightness_cjs_1.startBrightnessService)();
         (0, volume_cjs_1.startVolumeService)();
         applyGlobalShortcut(persisted.settings.globalShortcut);

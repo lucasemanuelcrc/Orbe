@@ -14,6 +14,11 @@ const api = {
         electron_1.ipcRenderer.on('island:command', handler);
         return () => electron_1.ipcRenderer.removeListener('island:command', handler);
     },
+    onSettingsNavigate: (cb) => {
+        const handler = (_event, category) => cb(category);
+        electron_1.ipcRenderer.on('settings:navigate', handler);
+        return () => electron_1.ipcRenderer.removeListener('settings:navigate', handler);
+    },
     setMouseIgnore: (ignore) => {
         electron_1.ipcRenderer.send('island:set-mouse-ignore', ignore);
     },
@@ -27,6 +32,12 @@ const api = {
         electron_1.ipcRenderer.send('island:set-dragging', dragging);
     },
     updateSettings: (partial) => electron_1.ipcRenderer.invoke('settings:update', partial),
+    resetSettings: () => electron_1.ipcRenderer.invoke('settings:reset'),
+    openSettings: (category) => electron_1.ipcRenderer.invoke('settings:open', category),
+    startMoveMode: () => electron_1.ipcRenderer.invoke('island:start-move'),
+    settingsWindowAction: (action) => {
+        electron_1.ipcRenderer.send('settings-window:action', action);
+    },
     setPositionPreset: (preset) => electron_1.ipcRenderer.invoke('position:set-preset', preset),
     previewManualPosition: (x, y, anchorX) => {
         electron_1.ipcRenderer.send('position:preview-manual', x, y, anchorX);
