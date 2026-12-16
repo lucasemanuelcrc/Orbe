@@ -2,6 +2,12 @@ export type PanelTab = 'media' | 'focus' | 'reminders' | 'settings';
 
 export type ReminderRepeat = 'none' | 'daily' | 'weekdays';
 
+export type AlertTone = 'chime' | 'bell' | 'soft';
+
+export type AmbientSoundKind = 'none' | 'rain' | 'brown' | 'binaural';
+
+export type FocusPhase = 'focus' | 'break';
+
 export type PositionPreset =
   | 'top-left'
   | 'top-center'
@@ -10,9 +16,13 @@ export type PositionPreset =
   | 'bottom-center'
   | 'bottom-right';
 
+export type PositionAnchorX = 'left' | 'center' | 'right' | 'custom';
+
 export interface IslandPositionConfig {
   mode: 'preset' | 'manual';
   preset: PositionPreset;
+  anchorX?: PositionAnchorX;
+  anchorPillWidth?: number;
   x: number;
   y: number;
 }
@@ -30,12 +40,22 @@ export interface AppSettings {
   autoExpandOnHover: boolean;
   hideInFullscreen: boolean;
   focusDefaultMinutes: number;
+  focusBreakMinutes: number;
+  focusAutoCycle: boolean;
   soundEnabled: boolean;
+  focusAlertTone: AlertTone;
+  reminderAlertTone: AlertTone;
+  ambientSound: AmbientSoundKind;
+  ambientVolume: number;
+  globalShortcut: string;
+  launchAtStartup: boolean;
   position: IslandPositionConfig;
 }
 
 export interface FocusState {
   status: 'idle' | 'running' | 'paused';
+  phase: FocusPhase;
+  completedCycles: number;
   durationSeconds: number;
   remainingSeconds: number;
   endTimeMs: number | null;
@@ -74,12 +94,21 @@ export interface BrightnessState {
   reason?: string;
 }
 
+export interface VolumeState {
+  supported: boolean;
+  loading: boolean;
+  value: number;
+  muted: boolean;
+  reason?: string;
+}
+
 export interface AppStateSnapshot {
   settings: AppSettings;
   focus: FocusState;
   reminders: ReminderItem[];
   firingReminderId: string | null;
   focusJustFinished: boolean;
+  shortcutError: string | null;
   layout: IslandLayoutInfo;
 }
 
@@ -87,6 +116,7 @@ export interface IslandCommand {
   type: 'expand' | 'collapse' | 'open-tab' | 'play-sound';
   tab?: PanelTab;
   soundKind?: 'focus' | 'reminder';
+  soundTone?: AlertTone;
 }
 
 export interface IlhinhaAPI {
@@ -100,8 +130,8 @@ export interface IlhinhaAPI {
   setDraggingWindow: (dragging: boolean) => void;
   updateSettings: (partial: Partial<AppSettings>) => Promise<AppStateSnapshot>;
   setPositionPreset: (preset: PositionPreset) => Promise<AppStateSnapshot>;
-  previewManualPosition: (x: number, y: number) => void;
-  commitManualPosition: (x: number, y: number) => Promise<AppStateSnapshot>;
+  previewManualPosition: (x: number, y: number, anchorX?: PositionAnchorX) => void;
+  commitManualPosition: (x: number, y: number, anchorX?: PositionAnchorX) => Promise<AppStateSnapshot>;
 
   // Media
   getMedia: () => Promise<MediaState>;
@@ -112,11 +142,16 @@ export interface IlhinhaAPI {
   getBrightness: () => Promise<BrightnessState>;
   setBrightness: (value: number) => Promise<BrightnessState>;
 
+  // Volume
+  getVolume: () => Promise<VolumeState>;
+  setVolume: (value: number) => Promise<VolumeState>;
+  setVolumeMute: (muted: boolean) => Promise<VolumeState>;
+
   // Focus
-  focusStart: (minutes?: number) => Promise<AppStateSnapshot>;
+  focusStart: (minutes?: number, phase?: FocusPhase) => Promise<AppStateSnapshot>;
   focusPause: () => Promise<AppStateSnapshot>;
   focusResume: () => Promise<AppStateSnapshot>;
-  focusReset: () => Promise<AppStateSnapshot>;
+  focusReset: (phase?: FocusPhase) => Promise<AppStateSnapshot>;
   focusDismissFinished: () => Promise<AppStateSnapshot>;
 
   // Reminders

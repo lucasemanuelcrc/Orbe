@@ -2,6 +2,7 @@ import path from 'path';
 import {
   app,
   BrowserWindow,
+  globalShortcut,
   ipcMain,
   Menu,
   nativeImage,
@@ -27,18 +28,30 @@ import {
   startBrightnessService,
   stopBrightnessService,
 } from './brightness.cjs';
+import {
+  getVolume,
+  setVolume,
+  setVolumeMuted,
+  startVolumeService,
+  stopVolumeService,
+} from './volume.cjs';
 import { loadPersistedData, savePersistedData } from './storage.cjs';
 import {
+  AlertTone,
+  AmbientSoundKind,
   AppSettings,
   AppStateSnapshot,
   BrightnessState,
+  FocusPhase,
   IslandLayoutInfo,
   MediaState,
   PanelTab,
   PersistedData,
+  PositionAnchorX,
   PositionPreset,
   ReminderItem,
   ReminderRepeat,
+  VolumeState,
 } from './types.cjs';
 
 const WIN_WIDTH = 480;
@@ -74,6 +87,7 @@ let cursorWatchTimer: NodeJS.Timeout | null = null;
 let schedulerTimer: NodeJS.Timeout | null = null;
 let fullscreenCheckBusy = false;
 let pendingFocusStartupAlert = false;
+let suppressBlurUntil = 0;
 
 let lastPillScreenRect = {
   left: 0,
@@ -87,16 +101,27 @@ let persisted: PersistedData = {
     autoExpandOnHover: false,
     hideInFullscreen: true,
     focusDefaultMinutes: 25,
+    focusBreakMinutes: 5,
+    focusAutoCycle: false,
     soundEnabled: true,
+    focusAlertTone: 'chime',
+    reminderAlertTone: 'bell',
+    ambientSound: 'none',
+    ambientVolume: 35,
+    globalShortcut: 'Alt+Space',
+    launchAtStartup: false,
     position: {
       mode: 'preset',
       preset: 'top-center',
+      anchorX: 'center',
       x: 0,
       y: 0,
     },
   },
   focus: {
     status: 'idle',
+    phase: 'focus',
+    completedCycles: 0,
     durationSeconds: 25 * 60,
     remainingSeconds: 25 * 60,
     endTimeMs: null,
@@ -107,9 +132,40 @@ let persisted: PersistedData = {
 
 let firingReminderId: string | null = null;
 let focusJustFinished = false;
+let shortcutError: string | null = null;
+let pendingFocusCompletionNotice: {
+  phaseCompleted: FocusPhase;
+  nextAutoPhase: FocusPhase | null;
+} | null = null;
+
+const VALID_TONES: AlertTone[] = ['chime', 'bell', 'soft'];
+const VALID_AMBIENT: AmbientSoundKind[] = ['none', 'rain', 'brown', 'binaural'];
+
+function anchorFromPreset(preset: PositionPreset): 'left' | 'center' | 'right' {
+  if (preset.endsWith('-left')) return 'left';
+  if (preset.endsWith('-right')) return 'right';
+  return 'center';
+}
+
+function sanitizeAnchorX(
+  raw: unknown,
+  fallback: PositionAnchorX = 'custom'
+): PositionAnchorX {
+  if (raw === 'left' || raw === 'center' || raw === 'right' || raw === 'custom') {
+    return raw;
+  }
+  return fallback;
+}
 
 function computeLayoutGeometry(
-  overridePos?: { mode: 'preset' | 'manual'; preset: PositionPreset; x: number; y: number },
+  overridePos?: {
+    mode: 'preset' | 'manual';
+    preset: PositionPreset;
+    anchorX?: PositionAnchorX;
+    anchorPillWidth?: number;
+    x: number;
+    y: number;
+  },
   useDragLock = false
 ): {
   layout: IslandLayoutInfo;
@@ -121,7 +177,7 @@ function computeLayoutGeometry(
 } {
   const display = screen.getPrimaryDisplay();
   const workArea = display.workArea;
-  const pillW = Math.min(240, Math.max(72, Math.round(currentPillWidth)));
+  const pillW = Math.min(196, Math.max(72, Math.round(currentPillWidth)));
 
   const usableMinX = workArea.x + SCREEN_MARGIN;
   const usableMinY = workArea.y + SCREEN_MARGIN;
@@ -147,7 +203,17 @@ function computeLayoutGeometry(
       relY = 0;
     }
   } else {
-    relX = Math.min(maxX, Math.max(0, Math.round(pos.x)));
+    if (pos.anchorX === 'left') {
+      relX = 0;
+    } else if (pos.anchorX === 'center') {
+      relX = Math.round(maxX / 2);
+    } else if (pos.anchorX === 'right') {
+      relX = maxX;
+    } else {
+      const basePillW = pos.anchorPillWidth ?? 82;
+      const centerPreservedX = Math.round(pos.x - (pillW - basePillW) / 2);
+      relX = Math.min(maxX, Math.max(0, centerPreservedX));
+    }
     relY = Math.min(maxY, Math.max(0, Math.round(pos.y)));
   }
 
@@ -164,14 +230,12 @@ function computeLayoutGeometry(
     horizontalAnchor = dragAnchorLock.horizontalAnchor;
   } else if (pos.mode === 'preset') {
     verticalAnchor = pos.preset.startsWith('bottom-') ? 'bottom' : 'top';
-    horizontalAnchor = pos.preset.endsWith('-left')
-      ? 'left'
-      : pos.preset.endsWith('-right')
-      ? 'right'
-      : 'center';
+    horizontalAnchor = anchorFromPreset(pos.preset);
   } else {
     verticalAnchor = pillCenterY > workArea.y + workArea.height / 2 ? 'bottom' : 'top';
-    if (pillCenterX - EXPANDED_W / 2 < usableMinX) {
+    if (pos.anchorX === 'left' || pos.anchorX === 'center' || pos.anchorX === 'right') {
+      horizontalAnchor = pos.anchorX;
+    } else if (pillCenterX - EXPANDED_W / 2 < usableMinX) {
       horizontalAnchor = 'left';
     } else if (pillCenterX + EXPANDED_W / 2 > workArea.x + workArea.width - SCREEN_MARGIN) {
       horizontalAnchor = 'right';
@@ -220,6 +284,7 @@ function getSnapshot(): AppStateSnapshot {
     reminders: persisted.reminders.map((r) => ({ ...r })),
     firingReminderId,
     focusJustFinished,
+    shortcutError,
     layout,
   };
 }
@@ -234,6 +299,7 @@ function sendIslandCommand(cmd: {
   type: 'expand' | 'collapse' | 'open-tab' | 'play-sound';
   tab?: PanelTab;
   soundKind?: 'focus' | 'reminder';
+  soundTone?: AlertTone;
 }): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     if (hiddenByFullscreen && (cmd.type === 'expand' || cmd.type === 'open-tab')) {
@@ -244,7 +310,52 @@ function sendIslandCommand(cmd: {
   }
 }
 
-function applyWindowPosition(positionOnly = false, useDragLock = false): void {
+function applyGlobalShortcut(accelerator: string): void {
+  try {
+    globalShortcut.unregisterAll();
+  } catch {
+    // ignora erro ao limpar atalhos anteriores
+  }
+
+  const trimmed = (accelerator || '').trim();
+  if (!trimmed) {
+    shortcutError = null;
+    return;
+  }
+
+  try {
+    const ok = globalShortcut.register(trimmed, () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (isExpanded && mainWindow.isVisible() && !hiddenByFullscreen) {
+        sendIslandCommand({ type: 'collapse' });
+      } else {
+        suppressBlurUntil = Date.now() + 350;
+        hiddenByFullscreen = false;
+        mainWindow.show();
+        mainWindow.focus();
+        sendIslandCommand({ type: 'expand' });
+      }
+    });
+    shortcutError = ok
+      ? null
+      : `Atalho "${trimmed}" em uso por outro app. Escolha outro ou grave um novo.`;
+  } catch {
+    shortcutError = `Atalho "${trimmed}" inválido para o sistema.`;
+  }
+}
+
+function applyLoginItemSetting(enabled: boolean): void {
+  if (!isWindows() || !app.isPackaged) return;
+  try {
+    app.setLoginItemSettings({
+      openAtLogin: enabled,
+    });
+  } catch {
+    // ignora falha de registro no SO
+  }
+}
+
+function applyWindowPosition(_positionOnly = false, useDragLock = false): void {
   const geom = computeLayoutGeometry(undefined, useDragLock);
   lastPillScreenRect = {
     left: geom.pillScreenX - 4,
@@ -253,16 +364,12 @@ function applyWindowPosition(positionOnly = false, useDragLock = false): void {
     bottom: geom.pillScreenY + PILL_H + 4,
   };
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (positionOnly) {
-    mainWindow.setPosition(geom.winX, geom.winY);
-  } else {
-    mainWindow.setBounds({
-      x: geom.winX,
-      y: geom.winY,
-      width: WIN_WIDTH,
-      height: WIN_HEIGHT,
-    });
-  }
+  mainWindow.setBounds({
+    x: geom.winX,
+    y: geom.winY,
+    width: WIN_WIDTH,
+    height: WIN_HEIGHT,
+  });
 }
 
 function createWindow(): void {
@@ -308,11 +415,17 @@ function createWindow(): void {
     mainWindow.showInactive();
     if (pendingFocusStartupAlert) {
       pendingFocusStartupAlert = false;
-      triggerFocusCompletionAlerts();
+      const notice = pendingFocusCompletionNotice ?? {
+        phaseCompleted: 'focus' as FocusPhase,
+        nextAutoPhase: null,
+      };
+      pendingFocusCompletionNotice = null;
+      triggerFocusCompletionAlerts(notice.phaseCompleted, notice.nextAutoPhase);
     }
   });
 
   mainWindow.on('blur', () => {
+    if (Date.now() < suppressBlurUntil) return;
     if (isExpanded && !isQuitting && !isDraggingWindow) {
       sendIslandCommand({ type: 'collapse' });
     }
@@ -352,6 +465,7 @@ function createTray(): void {
       label: 'Abrir',
       click: () => {
         if (mainWindow && !mainWindow.isDestroyed()) {
+          suppressBlurUntil = Date.now() + 350;
           hiddenByFullscreen = false;
           mainWindow.show();
           mainWindow.focus();
@@ -363,10 +477,16 @@ function createTray(): void {
       label: 'Configurações',
       click: () => {
         if (mainWindow && !mainWindow.isDestroyed()) {
+          suppressBlurUntil = Date.now() + 350;
           hiddenByFullscreen = false;
           mainWindow.show();
           mainWindow.focus();
           sendIslandCommand({ type: 'open-tab', tab: 'settings' });
+          setTimeout(() => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.focus();
+            }
+          }, 60);
         }
       },
     },
@@ -383,8 +503,10 @@ function createTray(): void {
   tray.setContextMenu(contextMenu);
   tray.on('click', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
+      suppressBlurUntil = Date.now() + 350;
       hiddenByFullscreen = false;
       mainWindow.show();
+      mainWindow.focus();
       sendIslandCommand({ type: 'expand' });
     }
   });
@@ -447,16 +569,34 @@ function startCursorHoverFallback(): void {
   }, 80);
 }
 
-function triggerFocusCompletionAlerts(): void {
+function triggerFocusCompletionAlerts(
+  phaseCompleted: FocusPhase = 'focus',
+  nextAutoPhase: FocusPhase | null = null
+): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     hiddenByFullscreen = false;
     mainWindow.showInactive();
     sendIslandCommand({ type: 'open-tab', tab: 'focus' });
     if (persisted.settings.soundEnabled) {
-      sendIslandCommand({ type: 'play-sound', soundKind: 'focus' });
+      sendIslandCommand({
+        type: 'play-sound',
+        soundKind: 'focus',
+        soundTone: persisted.settings.focusAlertTone,
+      });
     }
   }
-  showWindowsNotification('Foco concluído', 'Seu ciclo de foco terminou.');
+  if (nextAutoPhase === 'break') {
+    showWindowsNotification(
+      'Foco concluído — Orbe',
+      `Pausa de ${persisted.settings.focusBreakMinutes} min iniciada.`
+    );
+  } else if (nextAutoPhase === 'focus') {
+    showWindowsNotification('Pausa concluída — Orbe', 'Hora de voltar ao foco!');
+  } else if (phaseCompleted === 'break') {
+    showWindowsNotification('Pausa concluída — Orbe', 'Seu intervalo terminou.');
+  } else {
+    showWindowsNotification('Foco concluído', 'Seu ciclo de foco terminou.');
+  }
 }
 
 function parseLocalScheduleMs(dateISO: string, timeHHMM: string): number {
@@ -512,10 +652,58 @@ function triggerReminderAlerts(reminder: ReminderItem): void {
     mainWindow.showInactive();
     sendIslandCommand({ type: 'open-tab', tab: 'reminders' });
     if (persisted.settings.soundEnabled) {
-      sendIslandCommand({ type: 'play-sound', soundKind: 'reminder' });
+      sendIslandCommand({
+        type: 'play-sound',
+        soundKind: 'reminder',
+        soundTone: persisted.settings.reminderAlertTone,
+      });
     }
   }
   showWindowsNotification('Lembrete — Orbe', reminder.text);
+}
+
+function advanceCompletedFocusPhase(now: number): {
+  phaseCompleted: FocusPhase;
+  nextAutoPhase: FocusPhase | null;
+} {
+  const phaseCompleted: FocusPhase = persisted.focus.phase === 'break' ? 'break' : 'focus';
+  const nextCycles =
+    phaseCompleted === 'focus'
+      ? (persisted.focus.completedCycles || 0) + 1
+      : persisted.focus.completedCycles || 0;
+
+  if (persisted.settings.focusAutoCycle) {
+    const nextPhase: FocusPhase = phaseCompleted === 'focus' ? 'break' : 'focus';
+    const nextMinutes =
+      nextPhase === 'break'
+        ? persisted.settings.focusBreakMinutes
+        : persisted.settings.focusDefaultMinutes;
+    const nextTotalSec = nextMinutes * 60;
+    persisted.focus = {
+      status: 'running',
+      phase: nextPhase,
+      completedCycles: nextCycles,
+      durationSeconds: nextTotalSec,
+      remainingSeconds: nextTotalSec,
+      endTimeMs: now + nextTotalSec * 1000,
+      completedAtMs: now,
+    };
+    focusJustFinished = false;
+    return { phaseCompleted, nextAutoPhase: nextPhase };
+  }
+
+  const defSec = persisted.settings.focusDefaultMinutes * 60;
+  persisted.focus = {
+    status: 'idle',
+    phase: 'focus',
+    completedCycles: nextCycles,
+    durationSeconds: defSec,
+    remainingSeconds: defSec,
+    endTimeMs: null,
+    completedAtMs: now,
+  };
+  focusJustFinished = phaseCompleted === 'focus';
+  return { phaseCompleted, nextAutoPhase: null };
 }
 
 function reconcileOnStartup(): void {
@@ -525,15 +713,7 @@ function reconcileOnStartup(): void {
     if (remaining > 0) {
       persisted.focus.remainingSeconds = remaining;
     } else {
-      const defSec = persisted.settings.focusDefaultMinutes * 60;
-      persisted.focus = {
-        status: 'idle',
-        durationSeconds: defSec,
-        remainingSeconds: defSec,
-        endTimeMs: null,
-        completedAtMs: now,
-      };
-      focusJustFinished = true;
+      pendingFocusCompletionNotice = advanceCompletedFocusPhase(now);
       pendingFocusStartupAlert = true;
     }
   }
@@ -558,18 +738,10 @@ function startScheduler(): void {
     if (persisted.focus.status === 'running' && persisted.focus.endTimeMs !== null) {
       const remaining = Math.max(0, Math.ceil((persisted.focus.endTimeMs - now) / 1000));
       if (remaining <= 0) {
-        const defSec = persisted.settings.focusDefaultMinutes * 60;
-        persisted.focus = {
-          status: 'idle',
-          durationSeconds: defSec,
-          remainingSeconds: defSec,
-          endTimeMs: null,
-          completedAtMs: now,
-        };
-        focusJustFinished = true;
+        const notice = advanceCompletedFocusPhase(now);
         savePersistedData(persisted);
         broadcastState();
-        triggerFocusCompletionAlerts();
+        triggerFocusCompletionAlerts(notice.phaseCompleted, notice.nextAutoPhase);
       } else if (remaining !== persisted.focus.remainingSeconds) {
         persisted.focus.remainingSeconds = remaining;
         changed = true;
@@ -640,7 +812,7 @@ function registerBaseIpc(): void {
 
   ipcMain.on('island:set-pill-width', (_event, width: number) => {
     if (typeof width !== 'number' || !Number.isFinite(width)) return;
-    const clamped = Math.min(240, Math.max(72, Math.round(width)));
+    const clamped = Math.min(196, Math.max(72, Math.round(width)));
     if (clamped === currentPillWidth) return;
     currentPillWidth = clamped;
     if (!isExpanded && !isDraggingWindow) {
@@ -672,6 +844,7 @@ function registerBaseIpc(): void {
       ...persisted.settings.position,
       mode: 'preset',
       preset: valid,
+      anchorX: anchorFromPreset(valid),
     };
     const geom = computeLayoutGeometry();
     persisted.settings.position.x = geom.layout.resolvedX;
@@ -682,36 +855,58 @@ function registerBaseIpc(): void {
     return getSnapshot();
   });
 
-  ipcMain.on('position:preview-manual', (_event, x: number, y: number) => {
-    const geom = computeLayoutGeometry();
-    const clampedX = Math.min(geom.layout.maxX, Math.max(0, Math.round(Number(x) || 0)));
-    const clampedY = Math.min(geom.layout.maxY, Math.max(0, Math.round(Number(y) || 0)));
-    persisted.settings.position = {
-      ...persisted.settings.position,
-      mode: 'manual',
-      x: clampedX,
-      y: clampedY,
-    };
-    applyWindowPosition(true, true);
-  });
+  ipcMain.on(
+    'position:preview-manual',
+    (_event, x: number, y: number, anchorX?: PositionAnchorX) => {
+      const geom = computeLayoutGeometry();
+      const clampedX = Math.min(geom.layout.maxX, Math.max(0, Math.round(Number(x) || 0)));
+      const clampedY = Math.min(geom.layout.maxY, Math.max(0, Math.round(Number(y) || 0)));
+      const nextAnchorX = sanitizeAnchorX(
+        anchorX,
+        persisted.settings.position.anchorX ?? 'custom'
+      );
+      persisted.settings.position = {
+        ...persisted.settings.position,
+        mode: 'manual',
+        anchorX: nextAnchorX,
+        anchorPillWidth: geom.pillW,
+        x: clampedX,
+        y: clampedY,
+      };
+      const updatedGeom = computeLayoutGeometry(undefined, true);
+      persisted.settings.position.x = updatedGeom.layout.resolvedX;
+      applyWindowPosition(true, true);
+    }
+  );
 
-  ipcMain.handle('position:commit-manual', (_event, x: number, y: number) => {
-    dragAnchorLock = null;
-    isDraggingWindow = false;
-    const geom = computeLayoutGeometry();
-    const clampedX = Math.min(geom.layout.maxX, Math.max(0, Math.round(Number(x) || 0)));
-    const clampedY = Math.min(geom.layout.maxY, Math.max(0, Math.round(Number(y) || 0)));
-    persisted.settings.position = {
-      ...persisted.settings.position,
-      mode: 'manual',
-      x: clampedX,
-      y: clampedY,
-    };
-    applyWindowPosition();
-    savePersistedData(persisted);
-    broadcastState();
-    return getSnapshot();
-  });
+  ipcMain.handle(
+    'position:commit-manual',
+    (_event, x: number, y: number, anchorX?: PositionAnchorX) => {
+      dragAnchorLock = null;
+      isDraggingWindow = false;
+      const geom = computeLayoutGeometry();
+      const clampedX = Math.min(geom.layout.maxX, Math.max(0, Math.round(Number(x) || 0)));
+      const clampedY = Math.min(geom.layout.maxY, Math.max(0, Math.round(Number(y) || 0)));
+      const nextAnchorX = sanitizeAnchorX(
+        anchorX,
+        persisted.settings.position.anchorX ?? 'custom'
+      );
+      persisted.settings.position = {
+        ...persisted.settings.position,
+        mode: 'manual',
+        anchorX: nextAnchorX,
+        anchorPillWidth: geom.pillW,
+        x: clampedX,
+        y: clampedY,
+      };
+      const updatedGeom = computeLayoutGeometry();
+      persisted.settings.position.x = updatedGeom.layout.resolvedX;
+      applyWindowPosition();
+      savePersistedData(persisted);
+      broadcastState();
+      return getSnapshot();
+    }
+  );
 
   ipcMain.on('app:quit', () => {
     isQuitting = true;
@@ -722,9 +917,49 @@ function registerBaseIpc(): void {
 
   ipcMain.handle('settings:update', (_event, partial: Partial<AppSettings>) => {
     const nextFocusMin =
-      typeof partial.focusDefaultMinutes === 'number'
+      typeof partial.focusDefaultMinutes === 'number' && Number.isFinite(partial.focusDefaultMinutes)
         ? Math.min(180, Math.max(1, Math.round(partial.focusDefaultMinutes)))
         : persisted.settings.focusDefaultMinutes;
+
+    const nextBreakMin =
+      typeof partial.focusBreakMinutes === 'number' && Number.isFinite(partial.focusBreakMinutes)
+        ? Math.min(60, Math.max(1, Math.round(partial.focusBreakMinutes)))
+        : persisted.settings.focusBreakMinutes;
+
+    const nextFocusTone =
+      typeof partial.focusAlertTone === 'string' &&
+      VALID_TONES.includes(partial.focusAlertTone as AlertTone)
+        ? (partial.focusAlertTone as AlertTone)
+        : persisted.settings.focusAlertTone;
+
+    const nextReminderTone =
+      typeof partial.reminderAlertTone === 'string' &&
+      VALID_TONES.includes(partial.reminderAlertTone as AlertTone)
+        ? (partial.reminderAlertTone as AlertTone)
+        : persisted.settings.reminderAlertTone;
+
+    const nextAmbient =
+      typeof partial.ambientSound === 'string' &&
+      VALID_AMBIENT.includes(partial.ambientSound as AmbientSoundKind)
+        ? (partial.ambientSound as AmbientSoundKind)
+        : persisted.settings.ambientSound;
+
+    const nextAmbientVol =
+      typeof partial.ambientVolume === 'number' && Number.isFinite(partial.ambientVolume)
+        ? Math.max(0, Math.min(100, Math.round(partial.ambientVolume)))
+        : persisted.settings.ambientVolume;
+
+    const prevShortcut = persisted.settings.globalShortcut;
+    const nextShortcut =
+      typeof partial.globalShortcut === 'string'
+        ? partial.globalShortcut.trim()
+        : persisted.settings.globalShortcut;
+
+    const prevStartup = persisted.settings.launchAtStartup;
+    const nextStartup =
+      typeof partial.launchAtStartup === 'boolean'
+        ? partial.launchAtStartup
+        : persisted.settings.launchAtStartup;
 
     persisted.settings = {
       autoExpandOnHover:
@@ -736,16 +971,37 @@ function registerBaseIpc(): void {
           ? partial.hideInFullscreen
           : persisted.settings.hideInFullscreen,
       focusDefaultMinutes: nextFocusMin,
+      focusBreakMinutes: nextBreakMin,
+      focusAutoCycle:
+        typeof partial.focusAutoCycle === 'boolean'
+          ? partial.focusAutoCycle
+          : persisted.settings.focusAutoCycle,
       soundEnabled:
         typeof partial.soundEnabled === 'boolean'
           ? partial.soundEnabled
           : persisted.settings.soundEnabled,
+      focusAlertTone: nextFocusTone,
+      reminderAlertTone: nextReminderTone,
+      ambientSound: nextAmbient,
+      ambientVolume: nextAmbientVol,
+      globalShortcut: nextShortcut,
+      launchAtStartup: nextStartup,
       position: persisted.settings.position,
     };
 
+    if (nextShortcut !== prevShortcut) {
+      applyGlobalShortcut(nextShortcut);
+    }
+
+    if (nextStartup !== prevStartup) {
+      applyLoginItemSetting(nextStartup);
+    }
+
     if (persisted.focus.status === 'idle') {
-      persisted.focus.durationSeconds = nextFocusMin * 60;
-      persisted.focus.remainingSeconds = nextFocusMin * 60;
+      const phaseSec =
+        (persisted.focus.phase === 'break' ? nextBreakMin : nextFocusMin) * 60;
+      persisted.focus.durationSeconds = phaseSec;
+      persisted.focus.remainingSeconds = phaseSec;
     }
 
     savePersistedData(persisted);
@@ -765,14 +1021,30 @@ function registerBaseIpc(): void {
     setBrightness(value)
   );
 
-  ipcMain.handle('focus:start', (_event, minutes?: number) => {
+  ipcMain.handle('volume:get', async (): Promise<VolumeState> => getVolume());
+  ipcMain.handle('volume:set', async (_event, value: number): Promise<VolumeState> =>
+    setVolume(value)
+  );
+  ipcMain.handle('volume:mute', async (_event, muted: boolean): Promise<VolumeState> =>
+    setVolumeMuted(Boolean(muted))
+  );
+
+  ipcMain.handle('focus:start', (_event, minutes?: number, phase?: FocusPhase) => {
+    const targetPhase: FocusPhase =
+      phase === 'break' ? 'break' : phase === 'focus' ? 'focus' : persisted.focus.phase || 'focus';
+    const defaultMins =
+      targetPhase === 'break'
+        ? persisted.settings.focusBreakMinutes
+        : persisted.settings.focusDefaultMinutes;
     const mins =
       typeof minutes === 'number' && Number.isFinite(minutes) && minutes >= 1 && minutes <= 180
         ? Math.round(minutes)
-        : persisted.settings.focusDefaultMinutes;
+        : defaultMins;
     const totalSeconds = mins * 60;
     persisted.focus = {
       status: 'running',
+      phase: targetPhase,
+      completedCycles: persisted.focus.completedCycles || 0,
       durationSeconds: totalSeconds,
       remainingSeconds: totalSeconds,
       endTimeMs: Date.now() + totalSeconds * 1000,
@@ -812,10 +1084,16 @@ function registerBaseIpc(): void {
     return getSnapshot();
   });
 
-  ipcMain.handle('focus:reset', () => {
-    const totalSeconds = persisted.settings.focusDefaultMinutes * 60;
+  ipcMain.handle('focus:reset', (_event, phase?: FocusPhase) => {
+    const nextPhase: FocusPhase = phase === 'break' ? 'break' : 'focus';
+    const totalSeconds =
+      (nextPhase === 'break'
+        ? persisted.settings.focusBreakMinutes
+        : persisted.settings.focusDefaultMinutes) * 60;
     persisted.focus = {
       status: 'idle',
+      phase: nextPhase,
+      completedCycles: persisted.focus.completedCycles || 0,
       durationSeconds: totalSeconds,
       remainingSeconds: totalSeconds,
       endTimeMs: null,
@@ -985,6 +1263,9 @@ if (!gotSingleLock) {
       }
     });
     startBrightnessService();
+    startVolumeService();
+    applyGlobalShortcut(persisted.settings.globalShortcut);
+    applyLoginItemSetting(persisted.settings.launchAtStartup);
     startScheduler();
     startFullscreenMonitor();
     startCursorHoverFallback();
@@ -1000,11 +1281,17 @@ if (!gotSingleLock) {
 
   app.on('before-quit', () => {
     isQuitting = true;
+    try {
+      globalShortcut.unregisterAll();
+    } catch {
+      // ignora
+    }
     if (fullscreenTimer) clearInterval(fullscreenTimer);
     if (cursorWatchTimer) clearInterval(cursorWatchTimer);
     if (schedulerTimer) clearInterval(schedulerTimer);
     stopMediaService();
     stopBrightnessService();
+    stopVolumeService();
     terminateAllChildProcesses();
   });
 

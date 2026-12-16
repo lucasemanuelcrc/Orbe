@@ -28,10 +28,10 @@ const api = {
     },
     updateSettings: (partial) => electron_1.ipcRenderer.invoke('settings:update', partial),
     setPositionPreset: (preset) => electron_1.ipcRenderer.invoke('position:set-preset', preset),
-    previewManualPosition: (x, y) => {
-        electron_1.ipcRenderer.send('position:preview-manual', x, y);
+    previewManualPosition: (x, y, anchorX) => {
+        electron_1.ipcRenderer.send('position:preview-manual', x, y, anchorX);
     },
-    commitManualPosition: (x, y) => electron_1.ipcRenderer.invoke('position:commit-manual', x, y),
+    commitManualPosition: (x, y, anchorX) => electron_1.ipcRenderer.invoke('position:commit-manual', x, y, anchorX),
     // Media
     getMedia: () => electron_1.ipcRenderer.invoke('media:get'),
     onMediaUpdate: (cb) => {
@@ -43,11 +43,15 @@ const api = {
     // Brightness
     getBrightness: () => electron_1.ipcRenderer.invoke('brightness:get'),
     setBrightness: (value) => electron_1.ipcRenderer.invoke('brightness:set', value),
+    // Volume
+    getVolume: () => electron_1.ipcRenderer.invoke('volume:get'),
+    setVolume: (value) => electron_1.ipcRenderer.invoke('volume:set', value),
+    setVolumeMute: (muted) => electron_1.ipcRenderer.invoke('volume:mute', muted),
     // Focus
-    focusStart: (minutes) => electron_1.ipcRenderer.invoke('focus:start', minutes),
+    focusStart: (minutes, phase) => electron_1.ipcRenderer.invoke('focus:start', minutes, phase),
     focusPause: () => electron_1.ipcRenderer.invoke('focus:pause'),
     focusResume: () => electron_1.ipcRenderer.invoke('focus:resume'),
-    focusReset: () => electron_1.ipcRenderer.invoke('focus:reset'),
+    focusReset: (phase) => electron_1.ipcRenderer.invoke('focus:reset', phase),
     focusDismissFinished: () => electron_1.ipcRenderer.invoke('focus:dismiss-finished'),
     // Reminders
     reminderSave: (input) => electron_1.ipcRenderer.invoke('reminders:save', input),

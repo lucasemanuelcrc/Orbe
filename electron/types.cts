@@ -2,6 +2,12 @@ export type PanelTab = 'media' | 'focus' | 'reminders' | 'settings';
 
 export type ReminderRepeat = 'none' | 'daily' | 'weekdays';
 
+export type AlertTone = 'chime' | 'bell' | 'soft';
+
+export type AmbientSoundKind = 'none' | 'rain' | 'brown' | 'binaural';
+
+export type FocusPhase = 'focus' | 'break';
+
 export type PositionPreset =
   | 'top-left'
   | 'top-center'
@@ -10,9 +16,13 @@ export type PositionPreset =
   | 'bottom-center'
   | 'bottom-right';
 
+export type PositionAnchorX = 'left' | 'center' | 'right' | 'custom';
+
 export interface IslandPositionConfig {
   mode: 'preset' | 'manual';
   preset: PositionPreset;
+  anchorX?: PositionAnchorX;
+  anchorPillWidth?: number;
   x: number;
   y: number;
 }
@@ -30,12 +40,22 @@ export interface AppSettings {
   autoExpandOnHover: boolean;
   hideInFullscreen: boolean;
   focusDefaultMinutes: number;
+  focusBreakMinutes: number;
+  focusAutoCycle: boolean;
   soundEnabled: boolean;
+  focusAlertTone: AlertTone;
+  reminderAlertTone: AlertTone;
+  ambientSound: AmbientSoundKind;
+  ambientVolume: number;
+  globalShortcut: string;
+  launchAtStartup: boolean;
   position: IslandPositionConfig;
 }
 
 export interface FocusState {
   status: 'idle' | 'running' | 'paused';
+  phase: FocusPhase;
+  completedCycles: number;
   durationSeconds: number;
   remainingSeconds: number;
   endTimeMs: number | null;
@@ -63,6 +83,7 @@ export interface PersistedData {
 export interface AppStateSnapshot extends PersistedData {
   firingReminderId: string | null;
   focusJustFinished: boolean;
+  shortcutError: string | null;
   layout: IslandLayoutInfo;
 }
 
@@ -83,5 +104,13 @@ export interface BrightnessState {
   loading: boolean;
   method: 'wmi' | 'ddcci' | 'none';
   value: number;
+  reason?: string;
+}
+
+export interface VolumeState {
+  supported: boolean;
+  loading: boolean;
+  value: number;
+  muted: boolean;
   reason?: string;
 }

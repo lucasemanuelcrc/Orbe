@@ -17,9 +17,12 @@ const VALID_PRESETS = [
     'bottom-center',
     'bottom-right',
 ];
+const VALID_TONES = ['chime', 'bell', 'soft'];
+const VALID_AMBIENT = ['none', 'rain', 'brown', 'binaural'];
 const DEFAULT_POSITION = {
     mode: 'preset',
     preset: 'top-center',
+    anchorX: 'center',
     x: 0,
     y: 0,
 };
@@ -27,11 +30,21 @@ const DEFAULT_SETTINGS = {
     autoExpandOnHover: false,
     hideInFullscreen: true,
     focusDefaultMinutes: 25,
+    focusBreakMinutes: 5,
+    focusAutoCycle: false,
     soundEnabled: true,
+    focusAlertTone: 'chime',
+    reminderAlertTone: 'bell',
+    ambientSound: 'none',
+    ambientVolume: 35,
+    globalShortcut: 'Alt+Space',
+    launchAtStartup: false,
     position: { ...DEFAULT_POSITION },
 };
 const DEFAULT_FOCUS = {
     status: 'idle',
+    phase: 'focus',
+    completedCycles: 0,
     durationSeconds: 25 * 60,
     remainingSeconds: 25 * 60,
     endTimeMs: null,
@@ -53,6 +66,13 @@ function createDefaultData() {
         reminders: [],
     };
 }
+function anchorFromPreset(preset) {
+    if (preset.endsWith('-left'))
+        return 'left';
+    if (preset.endsWith('-right'))
+        return 'right';
+    return 'center';
+}
 function sanitizePosition(raw) {
     if (!raw || typeof raw !== 'object') {
         return { ...DEFAULT_POSITION };
@@ -62,9 +82,20 @@ function sanitizePosition(raw) {
     const preset = typeof p.preset === 'string' && VALID_PRESETS.includes(p.preset)
         ? p.preset
         : 'top-center';
+    const validAnchors = ['left', 'center', 'right', 'custom'];
+    const anchorX = typeof p.anchorX === 'string' && validAnchors.includes(p.anchorX)
+        ? p.anchorX
+        : mode === 'preset'
+            ? anchorFromPreset(preset)
+            : 'custom';
     const x = typeof p.x === 'number' && Number.isFinite(p.x) ? Math.max(0, Math.round(p.x)) : 0;
     const y = typeof p.y === 'number' && Number.isFinite(p.y) ? Math.max(0, Math.round(p.y)) : 0;
-    return { mode, preset, x, y };
+    const anchorPillWidth = typeof p.anchorPillWidth === 'number' && Number.isFinite(p.anchorPillWidth)
+        ? Math.min(240, Math.max(72, Math.round(p.anchorPillWidth)))
+        : undefined;
+    return anchorPillWidth !== undefined
+        ? { mode, preset, anchorX, anchorPillWidth, x, y }
+        : { mode, preset, anchorX, x, y };
 }
 function sanitizeReminder(raw) {
     if (!raw || typeof raw !== 'object')
@@ -109,6 +140,30 @@ function loadPersistedData() {
             parsed.settings.focusDefaultMinutes <= 180
             ? Math.round(parsed.settings.focusDefaultMinutes)
             : DEFAULT_SETTINGS.focusDefaultMinutes;
+        const focusBreakMinutes = typeof parsed.settings?.focusBreakMinutes === 'number' &&
+            parsed.settings.focusBreakMinutes >= 1 &&
+            parsed.settings.focusBreakMinutes <= 60
+            ? Math.round(parsed.settings.focusBreakMinutes)
+            : DEFAULT_SETTINGS.focusBreakMinutes;
+        const focusAlertTone = typeof parsed.settings?.focusAlertTone === 'string' &&
+            VALID_TONES.includes(parsed.settings.focusAlertTone)
+            ? parsed.settings.focusAlertTone
+            : DEFAULT_SETTINGS.focusAlertTone;
+        const reminderAlertTone = typeof parsed.settings?.reminderAlertTone === 'string' &&
+            VALID_TONES.includes(parsed.settings.reminderAlertTone)
+            ? parsed.settings.reminderAlertTone
+            : DEFAULT_SETTINGS.reminderAlertTone;
+        const ambientSound = typeof parsed.settings?.ambientSound === 'string' &&
+            VALID_AMBIENT.includes(parsed.settings.ambientSound)
+            ? parsed.settings.ambientSound
+            : DEFAULT_SETTINGS.ambientSound;
+        const ambientVolume = typeof parsed.settings?.ambientVolume === 'number' &&
+            Number.isFinite(parsed.settings.ambientVolume)
+            ? Math.max(0, Math.min(100, Math.round(parsed.settings.ambientVolume)))
+            : DEFAULT_SETTINGS.ambientVolume;
+        const globalShortcut = typeof parsed.settings?.globalShortcut === 'string'
+            ? parsed.settings.globalShortcut.trim()
+            : DEFAULT_SETTINGS.globalShortcut;
         const settings = {
             autoExpandOnHover: typeof parsed.settings?.autoExpandOnHover === 'boolean'
                 ? parsed.settings.autoExpandOnHover
@@ -117,23 +172,44 @@ function loadPersistedData() {
                 ? parsed.settings.hideInFullscreen
                 : DEFAULT_SETTINGS.hideInFullscreen,
             focusDefaultMinutes: focusMinutes,
+            focusBreakMinutes,
+            focusAutoCycle: typeof parsed.settings?.focusAutoCycle === 'boolean'
+                ? parsed.settings.focusAutoCycle
+                : DEFAULT_SETTINGS.focusAutoCycle,
             soundEnabled: typeof parsed.settings?.soundEnabled === 'boolean'
                 ? parsed.settings.soundEnabled
                 : DEFAULT_SETTINGS.soundEnabled,
+            focusAlertTone,
+            reminderAlertTone,
+            ambientSound,
+            ambientVolume,
+            globalShortcut,
+            launchAtStartup: typeof parsed.settings?.launchAtStartup === 'boolean'
+                ? parsed.settings.launchAtStartup
+                : DEFAULT_SETTINGS.launchAtStartup,
             position: sanitizePosition(parsed.settings?.position),
         };
         const rawFocus = parsed.focus;
         const focusStatus = rawFocus?.status === 'running' || rawFocus?.status === 'paused' || rawFocus?.status === 'idle'
             ? rawFocus.status
             : 'idle';
+        const focusPhase = rawFocus?.phase === 'break' ? 'break' : 'focus';
+        const completedCycles = typeof rawFocus?.completedCycles === 'number' &&
+            Number.isFinite(rawFocus.completedCycles) &&
+            rawFocus.completedCycles >= 0
+            ? Math.floor(rawFocus.completedCycles)
+            : 0;
+        const phaseDefaultSec = (focusPhase === 'break' ? settings.focusBreakMinutes : settings.focusDefaultMinutes) * 60;
         const durationSeconds = typeof rawFocus?.durationSeconds === 'number' && rawFocus.durationSeconds >= 60
             ? rawFocus.durationSeconds
-            : settings.focusDefaultMinutes * 60;
+            : phaseDefaultSec;
         const remainingSeconds = typeof rawFocus?.remainingSeconds === 'number' && rawFocus.remainingSeconds >= 0
             ? rawFocus.remainingSeconds
             : durationSeconds;
         const focus = {
             status: focusStatus,
+            phase: focusPhase,
+            completedCycles,
             durationSeconds,
             remainingSeconds,
             endTimeMs: typeof rawFocus?.endTimeMs === 'number' ? rawFocus.endTimeMs : null,

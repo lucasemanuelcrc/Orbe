@@ -28,11 +28,11 @@ const api = {
   updateSettings: (partial: Record<string, unknown>) =>
     ipcRenderer.invoke('settings:update', partial),
   setPositionPreset: (preset: string) => ipcRenderer.invoke('position:set-preset', preset),
-  previewManualPosition: (x: number, y: number) => {
-    ipcRenderer.send('position:preview-manual', x, y);
+  previewManualPosition: (x: number, y: number, anchorX?: string) => {
+    ipcRenderer.send('position:preview-manual', x, y, anchorX);
   },
-  commitManualPosition: (x: number, y: number) =>
-    ipcRenderer.invoke('position:commit-manual', x, y),
+  commitManualPosition: (x: number, y: number, anchorX?: string) =>
+    ipcRenderer.invoke('position:commit-manual', x, y, anchorX),
 
   // Media
   getMedia: () => ipcRenderer.invoke('media:get'),
@@ -48,11 +48,16 @@ const api = {
   getBrightness: () => ipcRenderer.invoke('brightness:get'),
   setBrightness: (value: number) => ipcRenderer.invoke('brightness:set', value),
 
+  // Volume
+  getVolume: () => ipcRenderer.invoke('volume:get'),
+  setVolume: (value: number) => ipcRenderer.invoke('volume:set', value),
+  setVolumeMute: (muted: boolean) => ipcRenderer.invoke('volume:mute', muted),
+
   // Focus
-  focusStart: (minutes?: number) => ipcRenderer.invoke('focus:start', minutes),
+  focusStart: (minutes?: number, phase?: string) => ipcRenderer.invoke('focus:start', minutes, phase),
   focusPause: () => ipcRenderer.invoke('focus:pause'),
   focusResume: () => ipcRenderer.invoke('focus:resume'),
-  focusReset: () => ipcRenderer.invoke('focus:reset'),
+  focusReset: (phase?: string) => ipcRenderer.invoke('focus:reset', phase),
   focusDismissFinished: () => ipcRenderer.invoke('focus:dismiss-finished'),
 
   // Reminders

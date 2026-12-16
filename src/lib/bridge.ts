@@ -2,33 +2,46 @@ import {
   AppSettings,
   AppStateSnapshot,
   BrightnessState,
+  FocusPhase,
   IlhinhaAPI,
   IslandCommand,
   IslandLayoutInfo,
   IslandPositionConfig,
   MediaState,
+  PositionAnchorX,
   PositionPreset,
   ReminderRepeat,
+  VolumeState,
 } from '../types/ilhinha';
 
-const STORAGE_KEY = 'orbe_browser_preview_v1';
+const STORAGE_KEY = 'orbe_browser_preview_v2';
+const PREV_STORAGE_KEY = 'orbe_browser_preview_v1';
 const LEGACY_STORAGE_KEY = 'ilhinha_browser_preview_v1';
 
 const DEFAULT_POSITION: IslandPositionConfig = {
   mode: 'preset',
   preset: 'top-center',
+  anchorX: 'center',
   x: 0,
   y: 0,
 };
+
+function anchorFromPreset(preset: PositionPreset): 'left' | 'center' | 'right' {
+  if (preset.endsWith('-left')) return 'left';
+  if (preset.endsWith('-right')) return 'right';
+  return 'center';
+}
 
 function computeFallbackLayout(
   pos: IslandPositionConfig,
   pillWidth = 82
 ): IslandLayoutInfo {
-  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-  const vh = typeof window !== 'undefined' ? window.innerHeight : 720;
+  const rawW = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const rawH = typeof window !== 'undefined' ? window.innerHeight : 720;
+  const vw = rawW > 0 ? Math.max(320, rawW) : 1280;
+  const vh = rawH > 0 ? Math.max(240, rawH) : 720;
   const margin = 8;
-  const pillW = Math.min(240, Math.max(72, pillWidth));
+  const pillW = Math.min(196, Math.max(72, pillWidth));
   const pillH = 34;
   const maxX = Math.max(0, Math.round(vw - pillW - margin * 2));
   const maxY = Math.max(0, Math.round(vh - pillH - margin * 2));
@@ -44,7 +57,17 @@ function computeFallbackLayout(
       : Math.round(maxX / 2);
     resolvedY = pos.preset.startsWith('bottom-') ? maxY : 0;
   } else {
-    resolvedX = Math.min(maxX, Math.max(0, Math.round(pos.x)));
+    if (pos.anchorX === 'left') {
+      resolvedX = 0;
+    } else if (pos.anchorX === 'center') {
+      resolvedX = Math.round(maxX / 2);
+    } else if (pos.anchorX === 'right') {
+      resolvedX = maxX;
+    } else {
+      const basePillW = pos.anchorPillWidth ?? 82;
+      const centerPreservedX = Math.round(pos.x - (pillW - basePillW) / 2);
+      resolvedX = Math.min(maxX, Math.max(0, centerPreservedX));
+    }
     resolvedY = Math.min(maxY, Math.max(0, Math.round(pos.y)));
   }
 
@@ -59,11 +82,9 @@ function computeFallbackLayout(
 
   let horizontalAnchor: 'left' | 'center' | 'right' = 'center';
   if (pos.mode === 'preset') {
-    horizontalAnchor = pos.preset.endsWith('-left')
-      ? 'left'
-      : pos.preset.endsWith('-right')
-      ? 'right'
-      : 'center';
+    horizontalAnchor = anchorFromPreset(pos.preset);
+  } else if (pos.anchorX === 'left' || pos.anchorX === 'center' || pos.anchorX === 'right') {
+    horizontalAnchor = pos.anchorX;
   } else {
     const centerX = margin + resolvedX + pillW / 2;
     if (centerX - 198 < margin) {
@@ -91,38 +112,74 @@ function createBrowserFallback(): IlhinhaAPI {
 
   const loadState = (): AppStateSnapshot => {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
+      const v2Raw = localStorage.getItem(STORAGE_KEY);
+      const raw =
+        v2Raw ||
+        localStorage.getItem(PREV_STORAGE_KEY) ||
+        localStorage.getItem(LEGACY_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<AppStateSnapshot>;
-        const position: IslandPositionConfig = parsed.settings?.position
-          ? {
-              mode: parsed.settings.position.mode === 'manual' ? 'manual' : 'preset',
-              preset: parsed.settings.position.preset || 'top-center',
-              x: Number(parsed.settings.position.x) || 0,
-              y: Number(parsed.settings.position.y) || 0,
-            }
-          : { ...DEFAULT_POSITION };
+        const rawPos = parsed.settings?.position;
+        const preset: PositionPreset = rawPos?.preset || 'top-center';
+        const anchorX: PositionAnchorX =
+          rawPos?.anchorX === 'left' ||
+          rawPos?.anchorX === 'center' ||
+          rawPos?.anchorX === 'right' ||
+          rawPos?.anchorX === 'custom'
+            ? rawPos.anchorX
+            : anchorFromPreset(preset);
+
+        const position: IslandPositionConfig =
+          v2Raw && rawPos
+            ? {
+                mode: rawPos.mode === 'manual' ? 'manual' : 'preset',
+                preset,
+                anchorX,
+                x: Number(rawPos.x) || 0,
+                y: Number(rawPos.y) || 0,
+                ...(typeof rawPos.anchorPillWidth === 'number' &&
+                Number.isFinite(rawPos.anchorPillWidth)
+                  ? {
+                      anchorPillWidth: Math.max(
+                        72,
+                        Math.min(240, Math.round(rawPos.anchorPillWidth))
+                      ),
+                    }
+                  : {}),
+              }
+            : { ...DEFAULT_POSITION };
 
         const settings: AppSettings = {
           autoExpandOnHover: parsed.settings?.autoExpandOnHover ?? false,
           hideInFullscreen: parsed.settings?.hideInFullscreen ?? true,
           focusDefaultMinutes: parsed.settings?.focusDefaultMinutes ?? 25,
+          focusBreakMinutes: parsed.settings?.focusBreakMinutes ?? 5,
+          focusAutoCycle: parsed.settings?.focusAutoCycle ?? false,
           soundEnabled: parsed.settings?.soundEnabled ?? true,
+          focusAlertTone: parsed.settings?.focusAlertTone ?? 'chime',
+          reminderAlertTone: parsed.settings?.reminderAlertTone ?? 'bell',
+          ambientSound: parsed.settings?.ambientSound ?? 'none',
+          ambientVolume: parsed.settings?.ambientVolume ?? 35,
+          globalShortcut: parsed.settings?.globalShortcut ?? 'Alt+Space',
+          launchAtStartup: parsed.settings?.launchAtStartup ?? false,
           position,
         };
 
         return {
           settings,
-          focus: parsed.focus ?? {
-            status: 'idle',
-            durationSeconds: 25 * 60,
-            remainingSeconds: 25 * 60,
-            endTimeMs: null,
-            completedAtMs: null,
+          focus: {
+            status: parsed.focus?.status ?? 'idle',
+            phase: parsed.focus?.phase === 'break' ? 'break' : 'focus',
+            completedCycles: parsed.focus?.completedCycles ?? 0,
+            durationSeconds: parsed.focus?.durationSeconds ?? 25 * 60,
+            remainingSeconds: parsed.focus?.remainingSeconds ?? 25 * 60,
+            endTimeMs: parsed.focus?.endTimeMs ?? null,
+            completedAtMs: parsed.focus?.completedAtMs ?? null,
           },
           reminders: Array.isArray(parsed.reminders) ? parsed.reminders : [],
           firingReminderId: parsed.firingReminderId ?? null,
           focusJustFinished: Boolean(parsed.focusJustFinished),
+          shortcutError: null,
           layout: computeFallbackLayout(position, pillWidth),
         };
       }
@@ -134,11 +191,21 @@ function createBrowserFallback(): IlhinhaAPI {
         autoExpandOnHover: false,
         hideInFullscreen: true,
         focusDefaultMinutes: 25,
+        focusBreakMinutes: 5,
+        focusAutoCycle: false,
         soundEnabled: true,
+        focusAlertTone: 'chime',
+        reminderAlertTone: 'bell',
+        ambientSound: 'none',
+        ambientVolume: 35,
+        globalShortcut: 'Alt+Space',
+        launchAtStartup: false,
         position: { ...DEFAULT_POSITION },
       },
       focus: {
         status: 'idle',
+        phase: 'focus',
+        completedCycles: 0,
         durationSeconds: 25 * 60,
         remainingSeconds: 25 * 60,
         endTimeMs: null,
@@ -147,6 +214,7 @@ function createBrowserFallback(): IlhinhaAPI {
       reminders: [],
       firingReminderId: null,
       focusJustFinished: false,
+      shortcutError: null,
       layout: computeFallbackLayout(DEFAULT_POSITION, pillWidth),
     };
   };
@@ -163,24 +231,77 @@ function createBrowserFallback(): IlhinhaAPI {
     listeners.forEach((cb) => cb(structuredClone(state)));
   };
 
+  window.addEventListener('resize', () => {
+    const nextLayout = computeFallbackLayout(state.settings.position, pillWidth);
+    if (
+      nextLayout.verticalAnchor !== state.layout.verticalAnchor ||
+      nextLayout.horizontalAnchor !== state.layout.horizontalAnchor ||
+      nextLayout.maxX !== state.layout.maxX ||
+      nextLayout.maxY !== state.layout.maxY
+    ) {
+      state.layout = nextLayout;
+      listeners.forEach((cb) => cb(structuredClone(state)));
+    }
+  });
+
+  let previewVolume: VolumeState = {
+    supported: true,
+    loading: false,
+    value: 68,
+    muted: false,
+  };
+
   window.setInterval(() => {
     const now = Date.now();
     if (state.focus.status === 'running' && state.focus.endTimeMs) {
       const rem = Math.max(0, Math.ceil((state.focus.endTimeMs - now) / 1000));
       if (rem <= 0) {
-        const defSec = state.settings.focusDefaultMinutes * 60;
-        state.focus = {
-          status: 'idle',
-          durationSeconds: defSec,
-          remainingSeconds: defSec,
-          endTimeMs: null,
-          completedAtMs: now,
-        };
-        state.focusJustFinished = true;
+        const completedPhase: FocusPhase = state.focus.phase === 'break' ? 'break' : 'focus';
+        const nextCycles =
+          completedPhase === 'focus'
+            ? (state.focus.completedCycles || 0) + 1
+            : state.focus.completedCycles || 0;
+
+        if (state.settings.focusAutoCycle) {
+          const nextPhase: FocusPhase = completedPhase === 'focus' ? 'break' : 'focus';
+          const nextSec =
+            (nextPhase === 'break'
+              ? state.settings.focusBreakMinutes
+              : state.settings.focusDefaultMinutes) * 60;
+          state.focus = {
+            status: 'running',
+            phase: nextPhase,
+            completedCycles: nextCycles,
+            durationSeconds: nextSec,
+            remainingSeconds: nextSec,
+            endTimeMs: now + nextSec * 1000,
+            completedAtMs: now,
+          };
+          state.focusJustFinished = false;
+        } else {
+          const defSec = state.settings.focusDefaultMinutes * 60;
+          state.focus = {
+            status: 'idle',
+            phase: 'focus',
+            completedCycles: nextCycles,
+            durationSeconds: defSec,
+            remainingSeconds: defSec,
+            endTimeMs: null,
+            completedAtMs: now,
+          };
+          state.focusJustFinished = completedPhase === 'focus';
+        }
+
         persist();
         cmdListeners.forEach((cb) => cb({ type: 'open-tab', tab: 'focus' }));
         if (state.settings.soundEnabled) {
-          cmdListeners.forEach((cb) => cb({ type: 'play-sound', soundKind: 'focus' }));
+          cmdListeners.forEach((cb) =>
+            cb({
+              type: 'play-sound',
+              soundKind: 'focus',
+              soundTone: state.settings.focusAlertTone,
+            })
+          );
         }
       } else if (rem !== state.focus.remainingSeconds) {
         state.focus.remainingSeconds = rem;
@@ -203,7 +324,13 @@ function createBrowserFallback(): IlhinhaAPI {
         persist();
         cmdListeners.forEach((cb) => cb({ type: 'open-tab', tab: 'reminders' }));
         if (state.settings.soundEnabled) {
-          cmdListeners.forEach((cb) => cb({ type: 'play-sound', soundKind: 'reminder' }));
+          cmdListeners.forEach((cb) =>
+            cb({
+              type: 'play-sound',
+              soundKind: 'reminder',
+              soundTone: state.settings.reminderAlertTone,
+            })
+          );
         }
       }
     }
@@ -223,7 +350,7 @@ function createBrowserFallback(): IlhinhaAPI {
     setMouseIgnore: () => {},
     setExpandedState: () => {},
     setPillWidth: (width: number) => {
-      pillWidth = Math.min(240, Math.max(72, Math.round(width)));
+      pillWidth = Math.min(196, Math.max(72, Math.round(width)));
     },
     setDraggingWindow: () => {},
     updateSettings: async (partial: Partial<AppSettings>) => {
@@ -235,9 +362,13 @@ function createBrowserFallback(): IlhinhaAPI {
           position: state.settings.position,
         },
       };
-      if (state.focus.status === 'idle' && partial.focusDefaultMinutes) {
-        state.focus.durationSeconds = partial.focusDefaultMinutes * 60;
-        state.focus.remainingSeconds = partial.focusDefaultMinutes * 60;
+      if (state.focus.status === 'idle' && (partial.focusDefaultMinutes || partial.focusBreakMinutes)) {
+        const mins =
+          state.focus.phase === 'break'
+            ? state.settings.focusBreakMinutes
+            : state.settings.focusDefaultMinutes;
+        state.focus.durationSeconds = mins * 60;
+        state.focus.remainingSeconds = mins * 60;
       }
       persist();
       return structuredClone(state);
@@ -247,6 +378,7 @@ function createBrowserFallback(): IlhinhaAPI {
         ...state.settings.position,
         mode: 'preset',
         preset,
+        anchorX: anchorFromPreset(preset),
       };
       const layout = computeFallbackLayout(nextPos, pillWidth);
       nextPos.x = layout.resolvedX;
@@ -262,38 +394,50 @@ function createBrowserFallback(): IlhinhaAPI {
       persist();
       return structuredClone(state);
     },
-    previewManualPosition: (x: number, y: number) => {
+    previewManualPosition: (x: number, y: number, anchorX?: PositionAnchorX) => {
       const layout = computeFallbackLayout(state.settings.position, pillWidth);
       const clampedX = Math.min(layout.maxX, Math.max(0, Math.round(x)));
       const clampedY = Math.min(layout.maxY, Math.max(0, Math.round(y)));
+      const nextAnchorX = anchorX ?? state.settings.position.anchorX ?? 'custom';
+      const nextPos: IslandPositionConfig = {
+        ...state.settings.position,
+        mode: 'manual',
+        anchorX: nextAnchorX,
+        anchorPillWidth: pillWidth,
+        x: clampedX,
+        y: clampedY,
+      };
+      const updated = computeFallbackLayout(nextPos, pillWidth);
+      nextPos.x = updated.resolvedX;
       state = {
         ...state,
         settings: {
           ...state.settings,
-          position: {
-            ...state.settings.position,
-            mode: 'manual',
-            x: clampedX,
-            y: clampedY,
-          },
+          position: nextPos,
         },
       };
       persist();
     },
-    commitManualPosition: async (x: number, y: number) => {
+    commitManualPosition: async (x: number, y: number, anchorX?: PositionAnchorX) => {
       const layout = computeFallbackLayout(state.settings.position, pillWidth);
       const clampedX = Math.min(layout.maxX, Math.max(0, Math.round(x)));
       const clampedY = Math.min(layout.maxY, Math.max(0, Math.round(y)));
+      const nextAnchorX = anchorX ?? state.settings.position.anchorX ?? 'custom';
+      const nextPos: IslandPositionConfig = {
+        ...state.settings.position,
+        mode: 'manual',
+        anchorX: nextAnchorX,
+        anchorPillWidth: pillWidth,
+        x: clampedX,
+        y: clampedY,
+      };
+      const updated = computeFallbackLayout(nextPos, pillWidth);
+      nextPos.x = updated.resolvedX;
       state = {
         ...state,
         settings: {
           ...state.settings,
-          position: {
-            ...state.settings.position,
-            mode: 'manual',
-            x: clampedX,
-            y: clampedY,
-          },
+          position: nextPos,
         },
       };
       persist();
@@ -328,11 +472,33 @@ function createBrowserFallback(): IlhinhaAPI {
       value,
       reason: 'Controle de brilho disponível apenas no Windows pelo app desktop.',
     }),
-    focusStart: async (minutes?: number) => {
-      const mins = minutes ?? state.settings.focusDefaultMinutes;
+    getVolume: async (): Promise<VolumeState> => ({ ...previewVolume }),
+    setVolume: async (value: number): Promise<VolumeState> => {
+      const clamped = Math.max(0, Math.min(100, Math.round(value)));
+      previewVolume = {
+        ...previewVolume,
+        value: clamped,
+        muted: clamped > 0 ? false : previewVolume.muted,
+      };
+      return { ...previewVolume };
+    },
+    setVolumeMute: async (muted: boolean): Promise<VolumeState> => {
+      previewVolume = { ...previewVolume, muted: Boolean(muted) };
+      return { ...previewVolume };
+    },
+    focusStart: async (minutes?: number, phase?: FocusPhase) => {
+      const nextPhase: FocusPhase =
+        phase === 'break' ? 'break' : phase === 'focus' ? 'focus' : state.focus.phase || 'focus';
+      const mins =
+        minutes ??
+        (nextPhase === 'break'
+          ? state.settings.focusBreakMinutes
+          : state.settings.focusDefaultMinutes);
       const total = mins * 60;
       state.focus = {
         status: 'running',
+        phase: nextPhase,
+        completedCycles: state.focus.completedCycles || 0,
         durationSeconds: total,
         remainingSeconds: total,
         endTimeMs: Date.now() + total * 1000,
@@ -366,10 +532,16 @@ function createBrowserFallback(): IlhinhaAPI {
       }
       return structuredClone(state);
     },
-    focusReset: async () => {
-      const total = state.settings.focusDefaultMinutes * 60;
+    focusReset: async (phase?: FocusPhase) => {
+      const nextPhase: FocusPhase = phase === 'break' ? 'break' : 'focus';
+      const total =
+        (nextPhase === 'break'
+          ? state.settings.focusBreakMinutes
+          : state.settings.focusDefaultMinutes) * 60;
       state.focus = {
         status: 'idle',
+        phase: nextPhase,
+        completedCycles: state.focus.completedCycles || 0,
         durationSeconds: total,
         remainingSeconds: total,
         endTimeMs: null,

@@ -2,6 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import { app } from 'electron';
 import {
+  AlertTone,
+  AmbientSoundKind,
   AppSettings,
   FocusState,
   IslandPositionConfig,
@@ -19,9 +21,13 @@ const VALID_PRESETS: PositionPreset[] = [
   'bottom-right',
 ];
 
+const VALID_TONES: AlertTone[] = ['chime', 'bell', 'soft'];
+const VALID_AMBIENT: AmbientSoundKind[] = ['none', 'rain', 'brown', 'binaural'];
+
 const DEFAULT_POSITION: IslandPositionConfig = {
   mode: 'preset',
   preset: 'top-center',
+  anchorX: 'center',
   x: 0,
   y: 0,
 };
@@ -30,12 +36,22 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoExpandOnHover: false,
   hideInFullscreen: true,
   focusDefaultMinutes: 25,
+  focusBreakMinutes: 5,
+  focusAutoCycle: false,
   soundEnabled: true,
+  focusAlertTone: 'chime',
+  reminderAlertTone: 'bell',
+  ambientSound: 'none',
+  ambientVolume: 35,
+  globalShortcut: 'Alt+Space',
+  launchAtStartup: false,
   position: { ...DEFAULT_POSITION },
 };
 
 const DEFAULT_FOCUS: FocusState = {
   status: 'idle',
+  phase: 'focus',
+  completedCycles: 0,
   durationSeconds: 25 * 60,
   remainingSeconds: 25 * 60,
   endTimeMs: null,
@@ -61,6 +77,12 @@ export function createDefaultData(): PersistedData {
   };
 }
 
+function anchorFromPreset(preset: PositionPreset): 'left' | 'center' | 'right' {
+  if (preset.endsWith('-left')) return 'left';
+  if (preset.endsWith('-right')) return 'right';
+  return 'center';
+}
+
 function sanitizePosition(raw: unknown): IslandPositionConfig {
   if (!raw || typeof raw !== 'object') {
     return { ...DEFAULT_POSITION };
@@ -71,9 +93,22 @@ function sanitizePosition(raw: unknown): IslandPositionConfig {
     typeof p.preset === 'string' && VALID_PRESETS.includes(p.preset as PositionPreset)
       ? (p.preset as PositionPreset)
       : 'top-center';
+  const validAnchors = ['left', 'center', 'right', 'custom'];
+  const anchorX =
+    typeof p.anchorX === 'string' && validAnchors.includes(p.anchorX)
+      ? (p.anchorX as IslandPositionConfig['anchorX'])
+      : mode === 'preset'
+      ? anchorFromPreset(preset)
+      : 'custom';
   const x = typeof p.x === 'number' && Number.isFinite(p.x) ? Math.max(0, Math.round(p.x)) : 0;
   const y = typeof p.y === 'number' && Number.isFinite(p.y) ? Math.max(0, Math.round(p.y)) : 0;
-  return { mode, preset, x, y };
+  const anchorPillWidth =
+    typeof p.anchorPillWidth === 'number' && Number.isFinite(p.anchorPillWidth)
+      ? Math.min(240, Math.max(72, Math.round(p.anchorPillWidth)))
+      : undefined;
+  return anchorPillWidth !== undefined
+    ? { mode, preset, anchorX, anchorPillWidth, x, y }
+    : { mode, preset, anchorX, x, y };
 }
 
 function sanitizeReminder(raw: unknown): ReminderItem | null {
@@ -122,6 +157,42 @@ export function loadPersistedData(): PersistedData {
         ? Math.round(parsed.settings.focusDefaultMinutes)
         : DEFAULT_SETTINGS.focusDefaultMinutes;
 
+    const focusBreakMinutes =
+      typeof parsed.settings?.focusBreakMinutes === 'number' &&
+      parsed.settings.focusBreakMinutes >= 1 &&
+      parsed.settings.focusBreakMinutes <= 60
+        ? Math.round(parsed.settings.focusBreakMinutes)
+        : DEFAULT_SETTINGS.focusBreakMinutes;
+
+    const focusAlertTone =
+      typeof parsed.settings?.focusAlertTone === 'string' &&
+      VALID_TONES.includes(parsed.settings.focusAlertTone as AlertTone)
+        ? (parsed.settings.focusAlertTone as AlertTone)
+        : DEFAULT_SETTINGS.focusAlertTone;
+
+    const reminderAlertTone =
+      typeof parsed.settings?.reminderAlertTone === 'string' &&
+      VALID_TONES.includes(parsed.settings.reminderAlertTone as AlertTone)
+        ? (parsed.settings.reminderAlertTone as AlertTone)
+        : DEFAULT_SETTINGS.reminderAlertTone;
+
+    const ambientSound =
+      typeof parsed.settings?.ambientSound === 'string' &&
+      VALID_AMBIENT.includes(parsed.settings.ambientSound as AmbientSoundKind)
+        ? (parsed.settings.ambientSound as AmbientSoundKind)
+        : DEFAULT_SETTINGS.ambientSound;
+
+    const ambientVolume =
+      typeof parsed.settings?.ambientVolume === 'number' &&
+      Number.isFinite(parsed.settings.ambientVolume)
+        ? Math.max(0, Math.min(100, Math.round(parsed.settings.ambientVolume)))
+        : DEFAULT_SETTINGS.ambientVolume;
+
+    const globalShortcut =
+      typeof parsed.settings?.globalShortcut === 'string'
+        ? parsed.settings.globalShortcut.trim()
+        : DEFAULT_SETTINGS.globalShortcut;
+
     const settings: AppSettings = {
       autoExpandOnHover:
         typeof parsed.settings?.autoExpandOnHover === 'boolean'
@@ -132,10 +203,24 @@ export function loadPersistedData(): PersistedData {
           ? parsed.settings.hideInFullscreen
           : DEFAULT_SETTINGS.hideInFullscreen,
       focusDefaultMinutes: focusMinutes,
+      focusBreakMinutes,
+      focusAutoCycle:
+        typeof parsed.settings?.focusAutoCycle === 'boolean'
+          ? parsed.settings.focusAutoCycle
+          : DEFAULT_SETTINGS.focusAutoCycle,
       soundEnabled:
         typeof parsed.settings?.soundEnabled === 'boolean'
           ? parsed.settings.soundEnabled
           : DEFAULT_SETTINGS.soundEnabled,
+      focusAlertTone,
+      reminderAlertTone,
+      ambientSound,
+      ambientVolume,
+      globalShortcut,
+      launchAtStartup:
+        typeof parsed.settings?.launchAtStartup === 'boolean'
+          ? parsed.settings.launchAtStartup
+          : DEFAULT_SETTINGS.launchAtStartup,
       position: sanitizePosition(parsed.settings?.position),
     };
 
@@ -144,10 +229,19 @@ export function loadPersistedData(): PersistedData {
       rawFocus?.status === 'running' || rawFocus?.status === 'paused' || rawFocus?.status === 'idle'
         ? rawFocus.status
         : 'idle';
+    const focusPhase = rawFocus?.phase === 'break' ? 'break' : 'focus';
+    const completedCycles =
+      typeof rawFocus?.completedCycles === 'number' &&
+      Number.isFinite(rawFocus.completedCycles) &&
+      rawFocus.completedCycles >= 0
+        ? Math.floor(rawFocus.completedCycles)
+        : 0;
+    const phaseDefaultSec =
+      (focusPhase === 'break' ? settings.focusBreakMinutes : settings.focusDefaultMinutes) * 60;
     const durationSeconds =
       typeof rawFocus?.durationSeconds === 'number' && rawFocus.durationSeconds >= 60
         ? rawFocus.durationSeconds
-        : settings.focusDefaultMinutes * 60;
+        : phaseDefaultSec;
     const remainingSeconds =
       typeof rawFocus?.remainingSeconds === 'number' && rawFocus.remainingSeconds >= 0
         ? rawFocus.remainingSeconds
@@ -155,6 +249,8 @@ export function loadPersistedData(): PersistedData {
 
     const focus: FocusState = {
       status: focusStatus,
+      phase: focusPhase,
+      completedCycles,
       durationSeconds,
       remainingSeconds,
       endTimeMs: typeof rawFocus?.endTimeMs === 'number' ? rawFocus.endTimeMs : null,
