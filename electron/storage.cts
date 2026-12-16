@@ -1,13 +1,37 @@
 import fs from 'fs';
 import path from 'path';
 import { app } from 'electron';
-import { AppSettings, FocusState, PersistedData, ReminderItem } from './types.cjs';
+import {
+  AppSettings,
+  FocusState,
+  IslandPositionConfig,
+  PersistedData,
+  PositionPreset,
+  ReminderItem,
+} from './types.cjs';
+
+const VALID_PRESETS: PositionPreset[] = [
+  'top-left',
+  'top-center',
+  'top-right',
+  'bottom-left',
+  'bottom-center',
+  'bottom-right',
+];
+
+const DEFAULT_POSITION: IslandPositionConfig = {
+  mode: 'preset',
+  preset: 'top-center',
+  x: 0,
+  y: 0,
+};
 
 const DEFAULT_SETTINGS: AppSettings = {
-  autoExpandOnHover: true,
+  autoExpandOnHover: false,
   hideInFullscreen: true,
   focusDefaultMinutes: 25,
   soundEnabled: true,
+  position: { ...DEFAULT_POSITION },
 };
 
 const DEFAULT_FOCUS: FocusState = {
@@ -19,15 +43,37 @@ const DEFAULT_FOCUS: FocusState = {
 };
 
 function getDataFilePath(): string {
+  return path.join(app.getPath('userData'), 'orbe-data.json');
+}
+
+function getLegacyDataFilePath(): string {
   return path.join(app.getPath('userData'), 'ilhinha-data.json');
 }
 
 export function createDefaultData(): PersistedData {
   return {
-    settings: { ...DEFAULT_SETTINGS },
+    settings: {
+      ...DEFAULT_SETTINGS,
+      position: { ...DEFAULT_POSITION },
+    },
     focus: { ...DEFAULT_FOCUS },
     reminders: [],
   };
+}
+
+function sanitizePosition(raw: unknown): IslandPositionConfig {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_POSITION };
+  }
+  const p = raw as Record<string, unknown>;
+  const mode = p.mode === 'manual' ? 'manual' : 'preset';
+  const preset =
+    typeof p.preset === 'string' && VALID_PRESETS.includes(p.preset as PositionPreset)
+      ? (p.preset as PositionPreset)
+      : 'top-center';
+  const x = typeof p.x === 'number' && Number.isFinite(p.x) ? Math.max(0, Math.round(p.x)) : 0;
+  const y = typeof p.y === 'number' && Number.isFinite(p.y) ? Math.max(0, Math.round(p.y)) : 0;
+  return { mode, preset, x, y };
 }
 
 function sanitizeReminder(raw: unknown): ReminderItem | null {
@@ -53,13 +99,20 @@ function sanitizeReminder(raw: unknown): ReminderItem | null {
 
 export function loadPersistedData(): PersistedData {
   const filePath = getDataFilePath();
+  const legacyPath = getLegacyDataFilePath();
   try {
+    let sourcePath = filePath;
     if (!fs.existsSync(filePath)) {
-      const defaults = createDefaultData();
-      savePersistedData(defaults);
-      return defaults;
+      if (fs.existsSync(legacyPath)) {
+        sourcePath = legacyPath;
+      } else {
+        const defaults = createDefaultData();
+        savePersistedData(defaults);
+        return defaults;
+      }
     }
-    const rawText = fs.readFileSync(filePath, 'utf-8');
+
+    const rawText = fs.readFileSync(sourcePath, 'utf-8');
     const parsed = JSON.parse(rawText) as Partial<PersistedData>;
 
     const focusMinutes =
@@ -83,6 +136,7 @@ export function loadPersistedData(): PersistedData {
         typeof parsed.settings?.soundEnabled === 'boolean'
           ? parsed.settings.soundEnabled
           : DEFAULT_SETTINGS.soundEnabled,
+      position: sanitizePosition(parsed.settings?.position),
     };
 
     const rawFocus = parsed.focus;
@@ -111,7 +165,11 @@ export function loadPersistedData(): PersistedData {
       ? parsed.reminders.map(sanitizeReminder).filter((x): x is ReminderItem => x !== null)
       : [];
 
-    return { settings, focus, reminders };
+    const result = { settings, focus, reminders };
+    if (sourcePath === legacyPath) {
+      savePersistedData(result);
+    }
+    return result;
   } catch {
     return createDefaultData();
   }

@@ -1,9 +1,9 @@
 {
-  "name": "ilhinha",
+  "name": "orbe",
   "private": true,
   "version": "1.0.0",
   "description": "Ilha flutuante minimalista para Windows 10/11 com mídia, brilho, foco e lembretes locais.",
-  "author": "Ilhinha",
+  "author": "Orbe",
   "main": "dist-electron/main.cjs",
   "type": "module",
   "scripts": {
@@ -35,8 +35,8 @@
     "wait-on": "^9.5.1"
   },
   "build": {
-    "appId": "com.ilhinha.app",
-    "productName": "Ilhinha",
+    "appId": "com.orbe.app",
+    "productName": "Orbe",
     "directories": {
       "output": "release"
     },
@@ -66,14 +66,14 @@
         }
       ],
       "icon": "resources/icon.png",
-      "artifactName": "Ilhinha-Setup-${version}.${ext}"
+      "artifactName": "Orbe-Setup-${version}.${ext}"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Ilhinha"
+      "shortcutName": "Orbe"
     }
   }
 }

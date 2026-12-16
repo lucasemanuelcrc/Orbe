@@ -28,8 +28,8 @@ const skipReason =
     : false;
 
 if (skipReason) {
-  console.log(`[Ilhinha] Aviso: Electron desktop ignorado neste ambiente (${skipReason})`);
-  console.log('[Ilhinha] Interface React disponível via Vite na porta 3000. Para testar o app desktop, execute no Windows 10/11.');
+  console.log(`[Orbe] Aviso: Electron desktop ignorado neste ambiente (${skipReason})`);
+  console.log('[Orbe] Interface React disponível via Vite na porta 3000. Para testar o app desktop, execute no Windows 10/11.');
   const keepAlive = setInterval(() => {}, 60_000);
   const shutdown = () => {
     clearInterval(keepAlive);

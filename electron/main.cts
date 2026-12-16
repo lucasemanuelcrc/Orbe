@@ -32,20 +32,42 @@ import {
   AppSettings,
   AppStateSnapshot,
   BrightnessState,
+  IslandLayoutInfo,
   MediaState,
   PanelTab,
   PersistedData,
+  PositionPreset,
   ReminderItem,
   ReminderRepeat,
 } from './types.cjs';
 
-const WIN_WIDTH = 440;
-const WIN_HEIGHT = 440;
+const WIN_WIDTH = 480;
+const WIN_HEIGHT = 480;
+const EXPANDED_W = 396;
+const PILL_H = 34;
+const PAD_X = 24;
+const PAD_Y = 20;
+const SCREEN_MARGIN = 8;
+
+const VALID_PRESETS: PositionPreset[] = [
+  'top-left',
+  'top-center',
+  'top-right',
+  'bottom-left',
+  'bottom-center',
+  'bottom-right',
+];
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
 let isExpanded = false;
+let isDraggingWindow = false;
+let dragAnchorLock: {
+  verticalAnchor: 'top' | 'bottom';
+  horizontalAnchor: 'left' | 'center' | 'right';
+} | null = null;
+let currentPillWidth = 82;
 let hiddenByFullscreen = false;
 let fullscreenTimer: NodeJS.Timeout | null = null;
 let cursorWatchTimer: NodeJS.Timeout | null = null;
@@ -53,12 +75,25 @@ let schedulerTimer: NodeJS.Timeout | null = null;
 let fullscreenCheckBusy = false;
 let pendingFocusStartupAlert = false;
 
+let lastPillScreenRect = {
+  left: 0,
+  right: 120,
+  top: 0,
+  bottom: 46,
+};
+
 let persisted: PersistedData = {
   settings: {
-    autoExpandOnHover: true,
+    autoExpandOnHover: false,
     hideInFullscreen: true,
     focusDefaultMinutes: 25,
     soundEnabled: true,
+    position: {
+      mode: 'preset',
+      preset: 'top-center',
+      x: 0,
+      y: 0,
+    },
   },
   focus: {
     status: 'idle',
@@ -73,13 +108,119 @@ let persisted: PersistedData = {
 let firingReminderId: string | null = null;
 let focusJustFinished = false;
 
-function getSnapshot(): AppStateSnapshot {
+function computeLayoutGeometry(
+  overridePos?: { mode: 'preset' | 'manual'; preset: PositionPreset; x: number; y: number },
+  useDragLock = false
+): {
+  layout: IslandLayoutInfo;
+  winX: number;
+  winY: number;
+  pillScreenX: number;
+  pillScreenY: number;
+  pillW: number;
+} {
+  const display = screen.getPrimaryDisplay();
+  const workArea = display.workArea;
+  const pillW = Math.min(240, Math.max(72, Math.round(currentPillWidth)));
+
+  const usableMinX = workArea.x + SCREEN_MARGIN;
+  const usableMinY = workArea.y + SCREEN_MARGIN;
+  const maxX = Math.max(0, Math.round(workArea.width - pillW - SCREEN_MARGIN * 2));
+  const maxY = Math.max(0, Math.round(workArea.height - PILL_H - SCREEN_MARGIN * 2));
+
+  const pos = overridePos ?? persisted.settings.position;
+  let relX = 0;
+  let relY = 0;
+
+  if (pos.mode === 'preset') {
+    if (pos.preset.endsWith('-left')) {
+      relX = 0;
+    } else if (pos.preset.endsWith('-right')) {
+      relX = maxX;
+    } else {
+      relX = Math.round(maxX / 2);
+    }
+
+    if (pos.preset.startsWith('bottom-')) {
+      relY = maxY;
+    } else {
+      relY = 0;
+    }
+  } else {
+    relX = Math.min(maxX, Math.max(0, Math.round(pos.x)));
+    relY = Math.min(maxY, Math.max(0, Math.round(pos.y)));
+  }
+
+  const pillScreenX = usableMinX + relX;
+  const pillScreenY = usableMinY + relY;
+  const pillCenterX = pillScreenX + pillW / 2;
+  const pillCenterY = pillScreenY + PILL_H / 2;
+
+  let verticalAnchor: 'top' | 'bottom';
+  let horizontalAnchor: 'left' | 'center' | 'right';
+
+  if (useDragLock && dragAnchorLock) {
+    verticalAnchor = dragAnchorLock.verticalAnchor;
+    horizontalAnchor = dragAnchorLock.horizontalAnchor;
+  } else if (pos.mode === 'preset') {
+    verticalAnchor = pos.preset.startsWith('bottom-') ? 'bottom' : 'top';
+    horizontalAnchor = pos.preset.endsWith('-left')
+      ? 'left'
+      : pos.preset.endsWith('-right')
+      ? 'right'
+      : 'center';
+  } else {
+    verticalAnchor = pillCenterY > workArea.y + workArea.height / 2 ? 'bottom' : 'top';
+    if (pillCenterX - EXPANDED_W / 2 < usableMinX) {
+      horizontalAnchor = 'left';
+    } else if (pillCenterX + EXPANDED_W / 2 > workArea.x + workArea.width - SCREEN_MARGIN) {
+      horizontalAnchor = 'right';
+    } else {
+      horizontalAnchor = 'center';
+    }
+  }
+
+  const winY =
+    verticalAnchor === 'top'
+      ? Math.round(pillScreenY - PAD_Y)
+      : Math.round(pillScreenY + PILL_H + PAD_Y - WIN_HEIGHT);
+
+  const winX =
+    horizontalAnchor === 'left'
+      ? Math.round(pillScreenX - PAD_X)
+      : horizontalAnchor === 'right'
+      ? Math.round(pillScreenX + pillW + PAD_X - WIN_WIDTH)
+      : Math.round(pillCenterX - WIN_WIDTH / 2);
+
   return {
-    settings: { ...persisted.settings },
+    layout: {
+      verticalAnchor,
+      horizontalAnchor,
+      resolvedX: relX,
+      resolvedY: relY,
+      maxX,
+      maxY,
+    },
+    winX,
+    winY,
+    pillScreenX,
+    pillScreenY,
+    pillW,
+  };
+}
+
+function getSnapshot(): AppStateSnapshot {
+  const { layout } = computeLayoutGeometry();
+  return {
+    settings: {
+      ...persisted.settings,
+      position: { ...persisted.settings.position },
+    },
     focus: { ...persisted.focus },
     reminders: persisted.reminders.map((r) => ({ ...r })),
     firingReminderId,
     focusJustFinished,
+    layout,
   };
 }
 
@@ -103,31 +244,41 @@ function sendIslandCommand(cmd: {
   }
 }
 
-function positionWindowAtTopCenter(): void {
+function applyWindowPosition(positionOnly = false, useDragLock = false): void {
+  const geom = computeLayoutGeometry(undefined, useDragLock);
+  lastPillScreenRect = {
+    left: geom.pillScreenX - 4,
+    right: geom.pillScreenX + geom.pillW + 4,
+    top: geom.pillScreenY - 4,
+    bottom: geom.pillScreenY + PILL_H + 4,
+  };
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  const display = screen.getPrimaryDisplay();
-  const { x, y, width } = display.bounds;
-  const targetX = Math.round(x + (width - WIN_WIDTH) / 2);
-  const targetY = Math.round(y + 6);
-  mainWindow.setBounds({
-    x: targetX,
-    y: targetY,
-    width: WIN_WIDTH,
-    height: WIN_HEIGHT,
-  });
+  if (positionOnly) {
+    mainWindow.setPosition(geom.winX, geom.winY);
+  } else {
+    mainWindow.setBounds({
+      x: geom.winX,
+      y: geom.winY,
+      width: WIN_WIDTH,
+      height: WIN_HEIGHT,
+    });
+  }
 }
 
 function createWindow(): void {
-  const display = screen.getPrimaryDisplay();
-  const { x, y, width } = display.bounds;
-  const initialX = Math.round(x + (width - WIN_WIDTH) / 2);
-  const initialY = Math.round(y + 6);
+  const geom = computeLayoutGeometry();
+  lastPillScreenRect = {
+    left: geom.pillScreenX - 4,
+    right: geom.pillScreenX + geom.pillW + 4,
+    top: geom.pillScreenY - 4,
+    bottom: geom.pillScreenY + PILL_H + 4,
+  };
 
   mainWindow = new BrowserWindow({
     width: WIN_WIDTH,
     height: WIN_HEIGHT,
-    x: initialX,
-    y: initialY,
+    x: geom.winX,
+    y: geom.winY,
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',
@@ -153,11 +304,17 @@ function createWindow(): void {
 
   mainWindow.once('ready-to-show', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    positionWindowAtTopCenter();
+    applyWindowPosition();
     mainWindow.showInactive();
     if (pendingFocusStartupAlert) {
       pendingFocusStartupAlert = false;
       triggerFocusCompletionAlerts();
+    }
+  });
+
+  mainWindow.on('blur', () => {
+    if (isExpanded && !isQuitting && !isDraggingWindow) {
+      sendIslandCommand({ type: 'collapse' });
     }
   });
 
@@ -188,7 +345,7 @@ function createTray(): void {
   }
 
   tray = new Tray(image);
-  tray.setToolTip('Ilhinha');
+  tray.setToolTip('Orbe');
 
   const contextMenu = Menu.buildFromTemplate([
     {
@@ -274,28 +431,20 @@ function startCursorHoverFallback(): void {
   if (cursorWatchTimer) clearInterval(cursorWatchTimer);
   cursorWatchTimer = setInterval(() => {
     if (!mainWindow || mainWindow.isDestroyed() || isQuitting) return;
-    if (hiddenByFullscreen || isExpanded || !persisted.settings.autoExpandOnHover) return;
+    if (hiddenByFullscreen || isExpanded || isDraggingWindow) return;
     try {
       const cursor = screen.getCursorScreenPoint();
-      const bounds = mainWindow.getBounds();
-      // Área aproximada da pílula fechada no topo central da janela transparente
-      const pillLeft = bounds.x + Math.round((WIN_WIDTH - 240) / 2);
-      const pillRight = pillLeft + 240;
-      const pillTop = bounds.y;
-      const pillBottom = bounds.y + 44;
+      const inside =
+        cursor.x >= lastPillScreenRect.left &&
+        cursor.x <= lastPillScreenRect.right &&
+        cursor.y >= lastPillScreenRect.top &&
+        cursor.y <= lastPillScreenRect.bottom;
 
-      if (
-        cursor.x >= pillLeft &&
-        cursor.x <= pillRight &&
-        cursor.y >= pillTop &&
-        cursor.y <= pillBottom
-      ) {
-        mainWindow.setIgnoreMouseEvents(false);
-      }
+      mainWindow.setIgnoreMouseEvents(!inside, inside ? undefined : { forward: true });
     } catch {
       // ignora erros ao consultar posição do cursor
     }
-  }, 100);
+  }, 80);
 }
 
 function triggerFocusCompletionAlerts(): void {
@@ -366,7 +515,7 @@ function triggerReminderAlerts(reminder: ReminderItem): void {
       sendIslandCommand({ type: 'play-sound', soundKind: 'reminder' });
     }
   }
-  showWindowsNotification('Lembrete — Ilhinha', reminder.text);
+  showWindowsNotification('Lembrete — Orbe', reminder.text);
 }
 
 function reconcileOnStartup(): void {
@@ -474,6 +623,7 @@ function showWindowsNotification(title: string, body: string): void {
 function registerBaseIpc(): void {
   ipcMain.on('island:set-mouse-ignore', (_event, ignore: boolean) => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (isDraggingWindow && ignore) return;
     if (ignore) {
       mainWindow.setIgnoreMouseEvents(true, { forward: true });
     } else {
@@ -483,6 +633,84 @@ function registerBaseIpc(): void {
 
   ipcMain.on('island:expanded-state', (_event, expanded: boolean) => {
     isExpanded = Boolean(expanded);
+    if (!isExpanded && !isDraggingWindow) {
+      applyWindowPosition(true);
+    }
+  });
+
+  ipcMain.on('island:set-pill-width', (_event, width: number) => {
+    if (typeof width !== 'number' || !Number.isFinite(width)) return;
+    const clamped = Math.min(240, Math.max(72, Math.round(width)));
+    if (clamped === currentPillWidth) return;
+    currentPillWidth = clamped;
+    if (!isExpanded && !isDraggingWindow) {
+      applyWindowPosition(true);
+      broadcastState();
+    }
+  });
+
+  ipcMain.on('island:set-dragging', (_event, dragging: boolean) => {
+    const next = Boolean(dragging);
+    if (next && !isDraggingWindow) {
+      const geom = computeLayoutGeometry();
+      dragAnchorLock = {
+        verticalAnchor: geom.layout.verticalAnchor,
+        horizontalAnchor: geom.layout.horizontalAnchor,
+      };
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.setIgnoreMouseEvents(false);
+      }
+    } else if (!next) {
+      dragAnchorLock = null;
+    }
+    isDraggingWindow = next;
+  });
+
+  ipcMain.handle('position:set-preset', (_event, preset: PositionPreset) => {
+    const valid = VALID_PRESETS.includes(preset) ? preset : 'top-center';
+    persisted.settings.position = {
+      ...persisted.settings.position,
+      mode: 'preset',
+      preset: valid,
+    };
+    const geom = computeLayoutGeometry();
+    persisted.settings.position.x = geom.layout.resolvedX;
+    persisted.settings.position.y = geom.layout.resolvedY;
+    applyWindowPosition();
+    savePersistedData(persisted);
+    broadcastState();
+    return getSnapshot();
+  });
+
+  ipcMain.on('position:preview-manual', (_event, x: number, y: number) => {
+    const geom = computeLayoutGeometry();
+    const clampedX = Math.min(geom.layout.maxX, Math.max(0, Math.round(Number(x) || 0)));
+    const clampedY = Math.min(geom.layout.maxY, Math.max(0, Math.round(Number(y) || 0)));
+    persisted.settings.position = {
+      ...persisted.settings.position,
+      mode: 'manual',
+      x: clampedX,
+      y: clampedY,
+    };
+    applyWindowPosition(true, true);
+  });
+
+  ipcMain.handle('position:commit-manual', (_event, x: number, y: number) => {
+    dragAnchorLock = null;
+    isDraggingWindow = false;
+    const geom = computeLayoutGeometry();
+    const clampedX = Math.min(geom.layout.maxX, Math.max(0, Math.round(Number(x) || 0)));
+    const clampedY = Math.min(geom.layout.maxY, Math.max(0, Math.round(Number(y) || 0)));
+    persisted.settings.position = {
+      ...persisted.settings.position,
+      mode: 'manual',
+      x: clampedX,
+      y: clampedY,
+    };
+    applyWindowPosition();
+    savePersistedData(persisted);
+    broadcastState();
+    return getSnapshot();
   });
 
   ipcMain.on('app:quit', () => {
@@ -512,6 +740,7 @@ function registerBaseIpc(): void {
         typeof partial.soundEnabled === 'boolean'
           ? partial.soundEnabled
           : persisted.settings.soundEnabled,
+      position: persisted.settings.position,
     };
 
     if (persisted.focus.status === 'idle') {
@@ -743,7 +972,7 @@ if (!gotSingleLock) {
 
   app.whenReady().then(() => {
     if (isWindows()) {
-      app.setAppUserModelId('com.ilhinha.app');
+      app.setAppUserModelId('com.orbe.app');
     }
     persisted = loadPersistedData();
     reconcileOnStartup();
@@ -760,9 +989,13 @@ if (!gotSingleLock) {
     startFullscreenMonitor();
     startCursorHoverFallback();
 
-    screen.on('display-metrics-changed', positionWindowAtTopCenter);
-    screen.on('display-added', positionWindowAtTopCenter);
-    screen.on('display-removed', positionWindowAtTopCenter);
+    const handleDisplayChange = () => {
+      applyWindowPosition();
+      broadcastState();
+    };
+    screen.on('display-metrics-changed', handleDisplayChange);
+    screen.on('display-added', handleDisplayChange);
+    screen.on('display-removed', handleDisplayChange);
   });
 
   app.on('before-quit', () => {

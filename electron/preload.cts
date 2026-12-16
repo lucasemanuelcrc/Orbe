@@ -19,8 +19,20 @@ const api = {
   setExpandedState: (expanded: boolean) => {
     ipcRenderer.send('island:expanded-state', expanded);
   },
+  setPillWidth: (width: number) => {
+    ipcRenderer.send('island:set-pill-width', width);
+  },
+  setDraggingWindow: (dragging: boolean) => {
+    ipcRenderer.send('island:set-dragging', dragging);
+  },
   updateSettings: (partial: Record<string, unknown>) =>
     ipcRenderer.invoke('settings:update', partial),
+  setPositionPreset: (preset: string) => ipcRenderer.invoke('position:set-preset', preset),
+  previewManualPosition: (x: number, y: number) => {
+    ipcRenderer.send('position:preview-manual', x, y);
+  },
+  commitManualPosition: (x: number, y: number) =>
+    ipcRenderer.invoke('position:commit-manual', x, y),
 
   // Media
   getMedia: () => ipcRenderer.invoke('media:get'),
@@ -54,4 +66,5 @@ const api = {
   quitApp: () => ipcRenderer.send('app:quit'),
 };
 
+contextBridge.exposeInMainWorld('orbe', api);
 contextBridge.exposeInMainWorld('ilhinha', api);

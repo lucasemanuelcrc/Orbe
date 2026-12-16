@@ -9,11 +9,26 @@ exports.savePersistedData = savePersistedData;
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 const electron_1 = require("electron");
+const VALID_PRESETS = [
+    'top-left',
+    'top-center',
+    'top-right',
+    'bottom-left',
+    'bottom-center',
+    'bottom-right',
+];
+const DEFAULT_POSITION = {
+    mode: 'preset',
+    preset: 'top-center',
+    x: 0,
+    y: 0,
+};
 const DEFAULT_SETTINGS = {
-    autoExpandOnHover: true,
+    autoExpandOnHover: false,
     hideInFullscreen: true,
     focusDefaultMinutes: 25,
     soundEnabled: true,
+    position: { ...DEFAULT_POSITION },
 };
 const DEFAULT_FOCUS = {
     status: 'idle',
@@ -23,14 +38,33 @@ const DEFAULT_FOCUS = {
     completedAtMs: null,
 };
 function getDataFilePath() {
+    return path_1.default.join(electron_1.app.getPath('userData'), 'orbe-data.json');
+}
+function getLegacyDataFilePath() {
     return path_1.default.join(electron_1.app.getPath('userData'), 'ilhinha-data.json');
 }
 function createDefaultData() {
     return {
-        settings: { ...DEFAULT_SETTINGS },
+        settings: {
+            ...DEFAULT_SETTINGS,
+            position: { ...DEFAULT_POSITION },
+        },
         focus: { ...DEFAULT_FOCUS },
         reminders: [],
     };
+}
+function sanitizePosition(raw) {
+    if (!raw || typeof raw !== 'object') {
+        return { ...DEFAULT_POSITION };
+    }
+    const p = raw;
+    const mode = p.mode === 'manual' ? 'manual' : 'preset';
+    const preset = typeof p.preset === 'string' && VALID_PRESETS.includes(p.preset)
+        ? p.preset
+        : 'top-center';
+    const x = typeof p.x === 'number' && Number.isFinite(p.x) ? Math.max(0, Math.round(p.x)) : 0;
+    const y = typeof p.y === 'number' && Number.isFinite(p.y) ? Math.max(0, Math.round(p.y)) : 0;
+    return { mode, preset, x, y };
 }
 function sanitizeReminder(raw) {
     if (!raw || typeof raw !== 'object')
@@ -55,13 +89,20 @@ function sanitizeReminder(raw) {
 }
 function loadPersistedData() {
     const filePath = getDataFilePath();
+    const legacyPath = getLegacyDataFilePath();
     try {
+        let sourcePath = filePath;
         if (!fs_1.default.existsSync(filePath)) {
-            const defaults = createDefaultData();
-            savePersistedData(defaults);
-            return defaults;
+            if (fs_1.default.existsSync(legacyPath)) {
+                sourcePath = legacyPath;
+            }
+            else {
+                const defaults = createDefaultData();
+                savePersistedData(defaults);
+                return defaults;
+            }
         }
-        const rawText = fs_1.default.readFileSync(filePath, 'utf-8');
+        const rawText = fs_1.default.readFileSync(sourcePath, 'utf-8');
         const parsed = JSON.parse(rawText);
         const focusMinutes = typeof parsed.settings?.focusDefaultMinutes === 'number' &&
             parsed.settings.focusDefaultMinutes >= 1 &&
@@ -79,6 +120,7 @@ function loadPersistedData() {
             soundEnabled: typeof parsed.settings?.soundEnabled === 'boolean'
                 ? parsed.settings.soundEnabled
                 : DEFAULT_SETTINGS.soundEnabled,
+            position: sanitizePosition(parsed.settings?.position),
         };
         const rawFocus = parsed.focus;
         const focusStatus = rawFocus?.status === 'running' || rawFocus?.status === 'paused' || rawFocus?.status === 'idle'
@@ -100,7 +142,11 @@ function loadPersistedData() {
         const reminders = Array.isArray(parsed.reminders)
             ? parsed.reminders.map(sanitizeReminder).filter((x) => x !== null)
             : [];
-        return { settings, focus, reminders };
+        const result = { settings, focus, reminders };
+        if (sourcePath === legacyPath) {
+            savePersistedData(result);
+        }
+        return result;
     }
     catch {
         return createDefaultData();

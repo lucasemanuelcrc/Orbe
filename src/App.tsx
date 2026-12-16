@@ -4,6 +4,7 @@ import {
   Check,
   Clock,
   Disc3,
+  Move,
   Pause,
   Pencil,
   Play,
@@ -24,9 +25,19 @@ import {
   BrightnessState,
   MediaState,
   PanelTab,
+  PositionPreset,
   ReminderItem,
   ReminderRepeat,
 } from './types/ilhinha';
+
+const POSITION_PRESETS: Array<{ id: PositionPreset; label: string }> = [
+  { id: 'top-left', label: 'Topo Esq' },
+  { id: 'top-center', label: 'Topo Centro' },
+  { id: 'top-right', label: 'Topo Dir' },
+  { id: 'bottom-left', label: 'Base Esq' },
+  { id: 'bottom-center', label: 'Base Centro' },
+  { id: 'bottom-right', label: 'Base Dir' },
+];
 
 function formatMMSS(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
@@ -64,14 +75,24 @@ function formatDateShort(dateISO: string): string {
 export default function App() {
   const bridge = useMemo(() => getBridge(), []);
   const islandRef = useRef<HTMLDivElement | null>(null);
+  const pillMeasureRef = useRef<HTMLDivElement | null>(null);
+  const panelMeasureRef = useRef<HTMLDivElement | null>(null);
   const leaveTimeoutRef = useRef<number | null>(null);
 
   const [expanded, setExpanded] = useState(false);
   const [pinned, setPinned] = useState(false);
+  const [isPillHovered, setIsPillHovered] = useState(false);
+  const [isMoveMode, setIsMoveMode] = useState(false);
+  const [isDraggingPos, setIsDraggingPos] = useState(false);
+  const isDraggingPosRef = useRef(false);
+  const [pillWidth, setPillWidth] = useState(78);
+  const [panelHeight, setPanelHeight] = useState(210);
   const [activeTab, setActiveTab] = useState<PanelTab>('media');
   const [isEditingInput, setIsEditingInput] = useState(false);
 
   const [appState, setAppState] = useState<AppStateSnapshot | null>(null);
+  const [manualXDraft, setManualXDraft] = useState('0');
+  const [manualYDraft, setManualYDraft] = useState('0');
   const [media, setMedia] = useState<MediaState>({
     available: false,
     playing: false,
@@ -109,6 +130,17 @@ export default function App() {
       setCustomFocusMin(appState.settings.focusDefaultMinutes);
     }
   }, [appState?.settings.focusDefaultMinutes]);
+
+  useEffect(() => {
+    if (appState?.layout && !isEditingInput && !isDraggingPos) {
+      setManualXDraft(String(appState.layout.resolvedX));
+      setManualYDraft(String(appState.layout.resolvedY));
+    }
+  }, [appState?.layout, isDraggingPos, isEditingInput]);
+
+  useEffect(() => {
+    isDraggingPosRef.current = isDraggingPos;
+  }, [isDraggingPos]);
 
   const refreshBrightness = useCallback(() => {
     const seq = ++brightnessSeqRef.current;
@@ -211,12 +243,15 @@ export default function App() {
     });
     const unsubCmd = bridge.onCommand((cmd) => {
       if (cmd.type === 'expand') {
+        setIsMoveMode(false);
         setExpanded(true);
         setPinned(true);
       } else if (cmd.type === 'collapse') {
+        setIsMoveMode(false);
         setExpanded(false);
         setPinned(false);
       } else if (cmd.type === 'open-tab' && cmd.tab) {
+        setIsMoveMode(false);
         setActiveTab(cmd.tab);
         setExpanded(true);
         setPinned(true);
@@ -233,9 +268,42 @@ export default function App() {
     };
   }, [bridge]);
 
+  // Medição contínua da largura da pílula e da altura do painel para morphing sem cortes
+  useEffect(() => {
+    const pillEl = pillMeasureRef.current;
+    const panelEl = panelMeasureRef.current;
+
+    const updateSizes = () => {
+      if (pillEl) {
+        const w = Math.ceil(pillEl.getBoundingClientRect().width) + 28;
+        setPillWidth(Math.min(240, Math.max(76, w)));
+      }
+      if (panelEl) {
+        const h = Math.ceil(panelEl.getBoundingClientRect().height);
+        if (h > 40) {
+          setPanelHeight(h);
+        }
+      }
+    };
+
+    updateSizes();
+    const ro = new ResizeObserver(updateSizes);
+    if (pillEl) ro.observe(pillEl);
+    if (panelEl) ro.observe(panelEl);
+    return () => ro.disconnect();
+  }, []);
+
+  // Informa a largura atual da pílula ao processo principal para ajustar hit-testing e alinhamento
+  useEffect(() => {
+    bridge.setPillWidth(pillWidth);
+  }, [bridge, pillWidth]);
+
   // Sincroniza estado expandido com o processo principal
   useEffect(() => {
     bridge.setExpandedState(expanded);
+    if (expanded) {
+      setIsPillHovered(false);
+    }
   }, [bridge, expanded]);
 
   // Hit-testing transparente no Electron para repassar cliques fora da ilha
@@ -243,6 +311,7 @@ export default function App() {
     if (!bridge.isElectron) return;
 
     const handleMouseMove = (e: MouseEvent) => {
+      if (isDraggingPosRef.current) return;
       const el = islandRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
@@ -260,18 +329,27 @@ export default function App() {
     };
   }, [bridge]);
 
-  // Esc para fechar quando expandida
+  // Esc para fechar quando expandida ou cancelar modo arrastar
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && expanded) {
-        setExpanded(false);
-        setPinned(false);
-        setIsEditingInput(false);
+      if (e.key === 'Escape') {
+        if (isMoveMode) {
+          setIsMoveMode(false);
+          setExpanded(true);
+          setPinned(true);
+          setActiveTab('settings');
+          return;
+        }
+        if (expanded) {
+          setExpanded(false);
+          setPinned(false);
+          setIsEditingInput(false);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [expanded]);
+  }, [expanded, isMoveMode]);
 
   const clearLeaveTimer = useCallback(() => {
     if (leaveTimeoutRef.current !== null) {
@@ -283,26 +361,33 @@ export default function App() {
   const handleMouseEnter = useCallback(() => {
     clearLeaveTimer();
     bridge.setMouseIgnore(false);
-    if (appState?.settings.autoExpandOnHover !== false) {
+    if (!expanded) {
+      setIsPillHovered(true);
+    }
+    if (appState?.settings.autoExpandOnHover === true && !expanded && !isMoveMode) {
       setExpanded(true);
     }
-  }, [appState?.settings.autoExpandOnHover, bridge, clearLeaveTimer]);
+  }, [appState?.settings.autoExpandOnHover, bridge, clearLeaveTimer, expanded, isMoveMode]);
 
   const handleMouseLeave = useCallback(() => {
+    if (isDraggingPosRef.current) return;
     clearLeaveTimer();
-    if (pinned || isEditingInput) {
+    setIsPillHovered(false);
+    if (pinned || isEditingInput || appState?.settings.autoExpandOnHover !== true) {
       bridge.setMouseIgnore(true);
       return;
     }
     leaveTimeoutRef.current = window.setTimeout(() => {
       setExpanded(false);
       bridge.setMouseIgnore(true);
-    }, 160);
-  }, [bridge, clearLeaveTimer, isEditingInput, pinned]);
+    }, 180);
+  }, [appState?.settings.autoExpandOnHover, bridge, clearLeaveTimer, isEditingInput, pinned]);
 
   const handlePillClick = () => {
     clearLeaveTimer();
+    if (isMoveMode) return;
     if (!expanded) {
+      setIsPillHovered(false);
       setExpanded(true);
       setPinned(true);
     }
@@ -313,14 +398,112 @@ export default function App() {
     setPinned(false);
     setExpanded(false);
     setIsEditingInput(false);
+    setIsPillHovered(false);
     bridge.setMouseIgnore(true);
   };
 
+  const startWindowDrag = useCallback(
+    (e: React.PointerEvent, exitMoveModeOnEnd = false) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const startScreenX = e.screenX;
+      const startScreenY = e.screenY;
+      const baseX = appState?.layout.resolvedX ?? appState?.settings.position.x ?? 0;
+      const baseY = appState?.layout.resolvedY ?? appState?.settings.position.y ?? 0;
+      const maxX = appState?.layout.maxX ?? 2000;
+      const maxY = appState?.layout.maxY ?? 2000;
+
+      let latestX = baseX;
+      let latestY = baseY;
+      let rafId: number | null = null;
+      let moved = false;
+
+      setIsDraggingPos(true);
+      isDraggingPosRef.current = true;
+      bridge.setDraggingWindow(true);
+
+      const clampX = (v: number) => Math.min(maxX, Math.max(0, Math.round(v)));
+      const clampY = (v: number) => Math.min(maxY, Math.max(0, Math.round(v)));
+
+      const onPointerMove = (ev: PointerEvent) => {
+        const dx = ev.screenX - startScreenX;
+        const dy = ev.screenY - startScreenY;
+        if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+          moved = true;
+        }
+        latestX = clampX(baseX + dx);
+        latestY = clampY(baseY + dy);
+
+        if (rafId === null) {
+          rafId = window.requestAnimationFrame(() => {
+            rafId = null;
+            bridge.previewManualPosition(latestX, latestY);
+          });
+        }
+      };
+
+      const finish = () => {
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', finish);
+        window.removeEventListener('pointercancel', finish);
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        setIsDraggingPos(false);
+        isDraggingPosRef.current = false;
+        bridge.setDraggingWindow(false);
+
+        if (moved) {
+          void bridge.commitManualPosition(latestX, latestY);
+          if (exitMoveModeOnEnd) {
+            setIsMoveMode(false);
+          }
+        } else if (exitMoveModeOnEnd) {
+          setIsMoveMode(false);
+          setExpanded(true);
+          setPinned(true);
+          setActiveTab('settings');
+        }
+      };
+
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', finish);
+      window.addEventListener('pointercancel', finish);
+    },
+    [
+      appState?.layout.maxX,
+      appState?.layout.maxY,
+      appState?.layout.resolvedX,
+      appState?.layout.resolvedY,
+      appState?.settings.position.x,
+      appState?.settings.position.y,
+      bridge,
+    ]
+  );
+
   const settings = appState?.settings ?? {
-    autoExpandOnHover: true,
+    autoExpandOnHover: false,
     hideInFullscreen: true,
     focusDefaultMinutes: 25,
     soundEnabled: true,
+    position: {
+      mode: 'preset' as const,
+      preset: 'top-center' as const,
+      x: 0,
+      y: 0,
+    },
+  };
+
+  const layout = appState?.layout ?? {
+    verticalAnchor: 'top' as const,
+    horizontalAnchor: 'center' as const,
+    resolvedX: 0,
+    resolvedY: 0,
+    maxX: 900,
+    maxY: 600,
   };
 
   const focus = appState?.focus ?? {
@@ -334,6 +517,20 @@ export default function App() {
   const firingReminder = appState?.reminders.find(
     (r) => r.id === appState.firingReminderId
   );
+
+  const commitDraftCoordinates = (nextXRaw: string, nextYRaw: string) => {
+    const parsedX = Number(nextXRaw);
+    const parsedY = Number(nextYRaw);
+    const x = Number.isFinite(parsedX)
+      ? Math.min(layout.maxX, Math.max(0, Math.round(parsedX)))
+      : layout.resolvedX;
+    const y = Number.isFinite(parsedY)
+      ? Math.min(layout.maxY, Math.max(0, Math.round(parsedY)))
+      : layout.resolvedY;
+    setManualXDraft(String(x));
+    setManualYDraft(String(y));
+    void bridge.commitManualPosition(x, y);
+  };
 
   const openNewReminderForm = () => {
     setEditingReminderId(null);
@@ -368,8 +565,17 @@ export default function App() {
     setIsEditingInput(false);
   };
 
-  // Prioridade na pílula fechada: Lembrete disparando > tempo do foco > título da música (rolando)
+  // Prioridade na pílula fechada: Modo arrastar > Lembrete disparando > tempo do foco > título da música > olhos piscando
   const renderCollapsedContent = () => {
+    if (isMoveMode) {
+      return (
+        <div className="flex items-center gap-1.5 px-1 text-white">
+          <Move className="w-3.5 h-3.5 text-white/85 shrink-0" />
+          <span className="text-[11px] font-medium whitespace-nowrap">Arraste na tela</span>
+        </div>
+      );
+    }
+
     if (firingReminder) {
       const needsScroll = firingReminder.text.length > 22;
       return (
@@ -433,18 +639,61 @@ export default function App() {
     }
 
     return (
-      <div className="flex items-center gap-2 px-1.5">
-        <span className="text-xs font-medium tracking-tight text-white/85">Ilhinha</span>
+      <div aria-label="Orbe" className="flex items-center justify-center gap-2 px-1.5 py-0.5">
+        <span
+          className={`orbe-eye block w-[5px] h-[11px] rounded-full transition-colors duration-200 ${
+            isPillHovered ? 'bg-white' : 'bg-white/90'
+          }`}
+        />
+        <span
+          className={`orbe-eye block w-[5px] h-[11px] rounded-full transition-colors duration-200 ${
+            isPillHovered ? 'bg-white' : 'bg-white/90'
+          }`}
+          style={{ animationDelay: '0.04s' }}
+        />
       </div>
     );
   };
 
+  const outerVerticalClass =
+    layout.verticalAnchor === 'bottom' ? 'items-end pb-5' : 'items-start pt-5';
+  const outerHorizontalClass =
+    layout.horizontalAnchor === 'left'
+      ? 'justify-start pl-6'
+      : layout.horizontalAnchor === 'right'
+      ? 'justify-end pr-6'
+      : 'justify-center';
+
+  const anchorOrigin = `${layout.verticalAnchor} ${layout.horizontalAnchor}`;
+
+  const panelVerticalClass = layout.verticalAnchor === 'bottom' ? 'bottom-0' : 'top-0';
+  const panelHorizontalClass =
+    layout.horizontalAnchor === 'left'
+      ? 'left-0'
+      : layout.horizontalAnchor === 'right'
+      ? 'right-0'
+      : 'left-1/2';
+
+  const panelTransform =
+    layout.horizontalAnchor === 'center'
+      ? expanded
+        ? 'translateX(-50%) scale(1)'
+        : 'translateX(-50%) scale(0.92)'
+      : expanded
+      ? 'scale(1)'
+      : 'scale(0.92)';
+
   return (
     <div
-      className={`w-full h-full flex justify-center items-start pt-1 ${
+      onMouseDown={(e) => {
+        if (!bridge.isElectron && expanded && e.target === e.currentTarget) {
+          handleCollapse();
+        }
+      }}
+      className={`w-full h-full flex ${outerVerticalClass} ${outerHorizontalClass} ${
         bridge.isElectron
           ? ''
-          : 'min-h-screen bg-gradient-to-b from-neutral-900 via-neutral-950 to-black pt-4'
+          : 'min-h-screen bg-gradient-to-b from-neutral-900 via-neutral-950 to-black'
       }`}
     >
       <div
@@ -452,15 +701,68 @@ export default function App() {
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
         onClick={!expanded ? handlePillClick : undefined}
-        className={`relative text-white border border-white/12 backdrop-blur-2xl transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] origin-top overflow-hidden ${
+        onPointerDown={!expanded && isMoveMode ? (e) => startWindowDrag(e, true) : undefined}
+        style={{
+          width: expanded ? 396 : pillWidth,
+          height: expanded ? panelHeight : 34,
+          borderRadius: expanded ? 28 : 17,
+          transformOrigin: anchorOrigin,
+          transform: !expanded && isPillHovered ? 'scale(1.035)' : 'scale(1)',
+        }}
+        className={`relative text-white border backdrop-blur-2xl overflow-hidden ${
           expanded
-            ? 'w-[396px] rounded-[28px] bg-black/92 shadow-[0_24px_60px_rgba(0,0,0,0.75)] p-4'
-            : 'min-w-[144px] max-w-[236px] h-[34px] rounded-full bg-black/88 shadow-[0_10px_28px_rgba(0,0,0,0.55)] px-3.5 flex items-center justify-center cursor-pointer hover:border-white/25'
+            ? 'ilhinha-shell-open bg-black/92 border-white/14 shadow-[0_24px_60px_rgba(0,0,0,0.75)]'
+            : `ilhinha-shell-closed shadow-[0_10px_28px_rgba(0,0,0,0.55)] ${
+                isMoveMode
+                  ? isDraggingPos
+                    ? 'cursor-grabbing bg-black/95 border-white/55'
+                    : 'cursor-grab bg-black/95 border-white/45'
+                  : `cursor-pointer ${
+                      isPillHovered
+                        ? 'bg-black/94 border-white/28'
+                        : 'bg-black/88 border-white/12'
+                    }`
+              }`
         }`}
       >
-        {!expanded ? (
-          renderCollapsedContent()
-        ) : (
+        {/* Camada 1: Pílula recolhida com fade suave */}
+        <div
+          aria-hidden={expanded}
+          style={{
+            opacity: expanded ? 0 : 1,
+            transform: expanded ? 'scale(0.86)' : 'scale(1)',
+            filter: expanded ? 'blur(3px)' : 'blur(0px)',
+            transition: expanded
+              ? 'opacity 90ms ease, transform 120ms ease, filter 90ms ease'
+              : 'opacity 180ms ease 90ms, transform 220ms cubic-bezier(0.22, 1, 0.36, 1) 70ms, filter 180ms ease 70ms',
+          }}
+          className={`absolute inset-0 flex items-center justify-center px-3.5 ${
+            expanded ? 'pointer-events-none' : ''
+          }`}
+        >
+          <div ref={pillMeasureRef} className="inline-flex items-center justify-center">
+            {renderCollapsedContent()}
+          </div>
+        </div>
+
+        {/* Camada 2: Painel expandido em largura fixa ancorada para evitar recortes durante o morphing */}
+        <div
+          ref={panelMeasureRef}
+          aria-hidden={!expanded}
+          inert={!expanded}
+          style={{
+            opacity: expanded ? 1 : 0,
+            transform: panelTransform,
+            filter: expanded ? 'blur(0px)' : 'blur(4px)',
+            transformOrigin: anchorOrigin,
+            transition: expanded
+              ? 'opacity 210ms ease 75ms, transform 270ms cubic-bezier(0.32, 1.22, 0.62, 1) 50ms, filter 210ms ease 65ms'
+              : 'opacity 110ms ease, transform 160ms cubic-bezier(0.4, 0, 1, 1), filter 110ms ease',
+          }}
+          className={`absolute ${panelVerticalClass} ${panelHorizontalClass} w-[396px] p-4 ${
+            expanded ? 'pointer-events-auto' : 'pointer-events-none'
+          }`}
+        >
           <div className="flex flex-col gap-3">
             {/* Cabeçalho de navegação */}
             <div className="flex items-center justify-between gap-2">
@@ -488,15 +790,30 @@ export default function App() {
                 ))}
               </div>
 
-              <button
-                type="button"
-                onClick={handleCollapse}
-                title="Recolher ilha"
-                aria-label="Recolher ilha"
-                className="w-7 h-7 rounded-full flex items-center justify-center text-white/60 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onPointerDown={(e) => startWindowDrag(e, false)}
+                  title="Arrastar posição do Orbe"
+                  aria-label="Arrastar posição do Orbe"
+                  className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 ${
+                    isDraggingPos
+                      ? 'cursor-grabbing bg-white/20 text-white'
+                      : 'cursor-grab text-white/55 hover:text-white hover:bg-white/10'
+                  }`}
+                >
+                  <Move className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCollapse}
+                  title="Recolher ilha"
+                  aria-label="Recolher ilha"
+                  className="w-7 h-7 rounded-full flex items-center justify-center text-white/60 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
 
             {/* Banner de lembrete disparando */}
@@ -977,8 +1294,8 @@ export default function App() {
 
             {/* Seção Configurações */}
             {activeTab === 'settings' && (
-              <div className="flex flex-col gap-2.5 text-xs">
-                <label className="flex items-center justify-between px-3 py-2 rounded-xl bg-white/[0.04] cursor-pointer">
+              <div className="flex flex-col gap-2 text-xs">
+                <label className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-white/[0.04] cursor-pointer">
                   <span className="text-white/85">Expandir ao passar o mouse</span>
                   <input
                     type="checkbox"
@@ -990,7 +1307,7 @@ export default function App() {
                   />
                 </label>
 
-                <label className="flex items-center justify-between px-3 py-2 rounded-xl bg-white/[0.04] cursor-pointer">
+                <label className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-white/[0.04] cursor-pointer">
                   <span className="text-white/85">Esconder em apps em tela cheia</span>
                   <input
                     type="checkbox"
@@ -1002,38 +1319,160 @@ export default function App() {
                   />
                 </label>
 
-                <label className="flex items-center justify-between px-3 py-2 rounded-xl bg-white/[0.04] cursor-pointer">
-                  <span className="text-white/85">Som curto nos alertas</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.soundEnabled}
-                    onChange={(e) =>
-                      bridge.updateSettings({ soundEnabled: e.target.checked })
-                    }
-                    className="accent-white w-3.5 h-3.5"
-                  />
-                </label>
-
-                <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-white/[0.04]">
-                  <span className="text-white/85">Foco padrão (min)</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={180}
-                    value={settings.focusDefaultMinutes}
-                    onFocus={() => setIsEditingInput(true)}
-                    onBlur={() => setIsEditingInput(false)}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      if (Number.isFinite(val) && val >= 1 && val <= 180) {
-                        bridge.updateSettings({ focusDefaultMinutes: val });
+                <div className="grid grid-cols-2 gap-1.5">
+                  <label className="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-white/[0.04] cursor-pointer">
+                    <span className="text-white/85">Som nos alertas</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.soundEnabled}
+                      onChange={(e) =>
+                        bridge.updateSettings({ soundEnabled: e.target.checked })
                       }
-                    }}
-                    className="w-16 px-2 py-1 rounded-lg bg-black/50 border border-white/15 text-right text-white tabular-nums focus:outline-none focus:border-white/40"
-                  />
+                      className="accent-white w-3.5 h-3.5"
+                    />
+                  </label>
+
+                  <div className="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-white/[0.04]">
+                    <span className="text-white/85">Foco (min)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={180}
+                      value={settings.focusDefaultMinutes}
+                      onFocus={() => setIsEditingInput(true)}
+                      onBlur={() => setIsEditingInput(false)}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        if (Number.isFinite(val) && val >= 1 && val <= 180) {
+                          bridge.updateSettings({ focusDefaultMinutes: val });
+                        }
+                      }}
+                      aria-label="Foco padrão em minutos"
+                      className="w-12 px-1.5 py-0.5 rounded-lg bg-black/50 border border-white/15 text-right text-white tabular-nums focus:outline-none focus:border-white/40"
+                    />
+                  </div>
                 </div>
 
-                <div className="flex items-center justify-between pt-1">
+                {/* Posicionamento da ilha */}
+                <div className="p-2.5 rounded-2xl bg-white/[0.04] border border-white/[0.06] flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-white/80">
+                      Posição na tela
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {settings.position.mode === 'manual' && (
+                        <span className="text-[10px] text-white/50">Manual</span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsEditingInput(false);
+                          setExpanded(false);
+                          setPinned(false);
+                          setIsMoveMode(true);
+                        }}
+                        className="px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/18 text-[11px] font-medium text-white flex items-center gap-1 cursor-pointer transition-colors"
+                      >
+                        <Move className="w-3 h-3" />
+                        Arrastar
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {POSITION_PRESETS.map((preset) => {
+                      const isActive =
+                        settings.position.mode === 'preset' &&
+                        settings.position.preset === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => bridge.setPositionPreset(preset.id)}
+                          className={`py-1 px-1.5 rounded-xl text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                            isActive
+                              ? 'bg-white text-black'
+                              : 'bg-white/[0.06] text-white/75 hover:bg-white/12 hover:text-white'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 pt-0.5">
+                    <label className="flex items-center justify-between gap-2 px-2 py-1 rounded-xl bg-black/40 border border-white/10">
+                      <span className="text-[11px] text-white/55">X (px)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={layout.maxX}
+                        value={manualXDraft}
+                        onFocus={() => setIsEditingInput(true)}
+                        onBlur={() => {
+                          setIsEditingInput(false);
+                          commitDraftCoordinates(manualXDraft, manualYDraft);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            commitDraftCoordinates(manualXDraft, manualYDraft);
+                          }
+                        }}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setManualXDraft(raw);
+                          const val = Number(raw);
+                          if (raw !== '' && Number.isFinite(val)) {
+                            const clamped = Math.min(
+                              layout.maxX,
+                              Math.max(0, Math.round(val))
+                            );
+                            void bridge.commitManualPosition(clamped, layout.resolvedY);
+                          }
+                        }}
+                        aria-label="Posição horizontal X em pixels"
+                        className="w-16 bg-transparent text-right text-[11px] text-white tabular-nums focus:outline-none"
+                      />
+                    </label>
+
+                    <label className="flex items-center justify-between gap-2 px-2 py-1 rounded-xl bg-black/40 border border-white/10">
+                      <span className="text-[11px] text-white/55">Y (px)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={layout.maxY}
+                        value={manualYDraft}
+                        onFocus={() => setIsEditingInput(true)}
+                        onBlur={() => {
+                          setIsEditingInput(false);
+                          commitDraftCoordinates(manualXDraft, manualYDraft);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            commitDraftCoordinates(manualXDraft, manualYDraft);
+                          }
+                        }}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setManualYDraft(raw);
+                          const val = Number(raw);
+                          if (raw !== '' && Number.isFinite(val)) {
+                            const clamped = Math.min(
+                              layout.maxY,
+                              Math.max(0, Math.round(val))
+                            );
+                            void bridge.commitManualPosition(layout.resolvedX, clamped);
+                          }
+                        }}
+                        aria-label="Posição vertical Y em pixels"
+                        className="w-16 bg-transparent text-right text-[11px] text-white tabular-nums focus:outline-none"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between pt-0.5">
                   <span className="text-[11px] text-white/45 flex items-center gap-1.5">
                     <Settings className="w-3 h-3" />
                     Salvo localmente
@@ -1044,13 +1483,13 @@ export default function App() {
                     className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-red-500/25 text-white/85 hover:text-red-200 transition-colors flex items-center gap-1.5 cursor-pointer"
                   >
                     <Power className="w-3.5 h-3.5" />
-                    Sair do Ilhinha
+                    Sair do Orbe
                   </button>
                 </div>
               </div>
             )}
           </div>
-        )}
+        </div>
       </div>
     </div>
   );

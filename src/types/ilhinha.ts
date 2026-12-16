@@ -2,11 +2,36 @@ export type PanelTab = 'media' | 'focus' | 'reminders' | 'settings';
 
 export type ReminderRepeat = 'none' | 'daily' | 'weekdays';
 
+export type PositionPreset =
+  | 'top-left'
+  | 'top-center'
+  | 'top-right'
+  | 'bottom-left'
+  | 'bottom-center'
+  | 'bottom-right';
+
+export interface IslandPositionConfig {
+  mode: 'preset' | 'manual';
+  preset: PositionPreset;
+  x: number;
+  y: number;
+}
+
+export interface IslandLayoutInfo {
+  verticalAnchor: 'top' | 'bottom';
+  horizontalAnchor: 'left' | 'center' | 'right';
+  resolvedX: number;
+  resolvedY: number;
+  maxX: number;
+  maxY: number;
+}
+
 export interface AppSettings {
   autoExpandOnHover: boolean;
   hideInFullscreen: boolean;
   focusDefaultMinutes: number;
   soundEnabled: boolean;
+  position: IslandPositionConfig;
 }
 
 export interface FocusState {
@@ -55,6 +80,7 @@ export interface AppStateSnapshot {
   reminders: ReminderItem[];
   firingReminderId: string | null;
   focusJustFinished: boolean;
+  layout: IslandLayoutInfo;
 }
 
 export interface IslandCommand {
@@ -70,7 +96,12 @@ export interface IlhinhaAPI {
   onCommand: (cb: (cmd: IslandCommand) => void) => () => void;
   setMouseIgnore: (ignore: boolean) => void;
   setExpandedState: (expanded: boolean) => void;
+  setPillWidth: (width: number) => void;
+  setDraggingWindow: (dragging: boolean) => void;
   updateSettings: (partial: Partial<AppSettings>) => Promise<AppStateSnapshot>;
+  setPositionPreset: (preset: PositionPreset) => Promise<AppStateSnapshot>;
+  previewManualPosition: (x: number, y: number) => void;
+  commitManualPosition: (x: number, y: number) => Promise<AppStateSnapshot>;
 
   // Media
   getMedia: () => Promise<MediaState>;
@@ -106,6 +137,7 @@ export interface IlhinhaAPI {
 
 declare global {
   interface Window {
+    orbe?: IlhinhaAPI;
     ilhinha?: IlhinhaAPI;
   }
 }
